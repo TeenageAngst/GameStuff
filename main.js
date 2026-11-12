@@ -5,6 +5,7 @@ import { createNarrative, createLight, createStat, createLightDirector, createLi
 import { createBackground } from './src/background.js';
 import { createLighting } from './src/lighting.js';
 import { createRooms, ROOM_IDS } from './src/rooms.js';
+import { createHud } from './src/hud.js';
 import { TEXTS } from './src/texts.js';
 
 const k = kaplay({
@@ -15,6 +16,11 @@ const k = kaplay({
 });
 
 window.k = k;
+
+// HUD side panel: a DOM element left of the canvas, driven by mock state.
+// No game system reads it yet; exposed for playtesting and future tests.
+const hud = createHud(k);
+window.hud = hud;
 
 // Draws a 32x32 directional player sprite on an offscreen canvas and
 // returns it as a data URL for k.loadSprite. This keeps the original
