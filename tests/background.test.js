@@ -107,26 +107,31 @@ module.exports = {
       fail(`Parallax incorrect (nebulaShift=${nebulaShift}, particleShift=${particleShift})`);
     }
 
-    // 7. Wrap-around: teleport a nebula's base position well past the right edge;
-    //    it should reappear on the left side (no popping, smooth re-entry).
-    //    Use a large offset + waitForFunction so the test is robust to frame rate.
+    // 7. Wrap-around: control velocity and probe both boundaries. The predicates
+    //    check safe buffer ranges instead of reading a transient exact coordinate.
     await page.evaluate(() => {
       const n = window.k.get().find(obj => obj.bgNebula);
-      n.baseX = window.k.width() + 400; // well past the wrap threshold (W + BUFFER = 1100)
+      n.velX = 0;
+      n.velY = 0;
+      n.baseX = window.k.width() + 400; // beyond W + BUFFER (1100)
     });
     await page.waitForFunction(() => {
       const n = window.k.get().find(obj => obj.bgNebula);
-      return n.baseX <= 0; // wrapped to the left side
+      return n.baseX <= 0 && n.baseX >= -300;
     }, null, { timeout: 5000 });
-    const wrapBaseX = await page.evaluate(() => {
+    console.log('PASS: right-edge wrap re-enters within the left buffer');
+
+    await page.evaluate(() => {
       const n = window.k.get().find(obj => obj.bgNebula);
-      return n.baseX;
+      n.velX = 0;
+      n.velY = 0;
+      n.baseX = -400; // beyond the left buffer
     });
-    if (wrapBaseX <= 0) {
-      console.log(`PASS: Wrap-around (nebula re-entered at baseX=${wrapBaseX.toFixed(1)})`);
-    } else {
-      fail(`Wrap-around did not trigger (baseX=${wrapBaseX})`);
-    }
+    await page.waitForFunction(() => {
+      const n = window.k.get().find(obj => obj.bgNebula);
+      return n.baseX >= window.k.width() && n.baseX <= window.k.width() + 300;
+    }, null, { timeout: 5000 });
+    console.log('PASS: left-edge wrap re-enters within the right buffer');
 
     // 8. Pool stability: object counts must stay constant (no runtime allocation/GC spikes)
     const countBefore = await page.evaluate(() => {
