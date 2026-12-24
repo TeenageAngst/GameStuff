@@ -1,5 +1,5 @@
 import { TEXTS } from './texts.js';
-import { bindResources, checkpointLamp, damagePlayer } from './systems/resources.js';
+import { bindResources, checkpointLamp, damagePlayer, getLampInfluence, refillAmmo } from './systems/resources.js';
 
 // Object factory functions.
 //
@@ -55,6 +55,8 @@ export function createLight(k, id, pos, lighting, color, state) {
         k.area(),
         k.body({ isStatic: true }),
         "interactable",
+        "light",
+        "lamp",
         id,
         `room:${room}`,
         {
@@ -76,8 +78,10 @@ export function createLight(k, id, pos, lighting, color, state) {
     const light = k.add(components);
     // Keep direct interaction and wall-switch writes on one persistence path.
     light.setLightOn = (value, options = {}) => {
+        const activated = Boolean(value) && !light.lightOn;
         light.lightOn = value;
         state?.set(id, "lightOn", value);
+        if (activated && !options.restore) refillAmmo(state);
         if (value && options.checkpoint !== false) checkpointLamp(state, light);
     };
 
@@ -97,21 +101,23 @@ export function createLightSwitch(k, id, pos, lamp, state) {
     const room = id.split('.')[0];
     const savedNubOn = state?.get(id, "nubOn", lamp.lightOn);
     const initialNubOn = savedNubOn ?? lamp.lightOn ?? false;
-    const setLampLightOn = (value, checkpoint = true) => {
+    const setLampLightOn = (value, checkpoint = true, restore = false) => {
         if (typeof lamp.setLightOn === "function") {
-            lamp.setLightOn(value, { checkpoint });
+            lamp.setLightOn(value, { checkpoint, restore });
             return;
         }
+        const activated = Boolean(value) && !lamp.lightOn;
         lamp.lightOn = value;
         // Factories used outside the normal room path may not have the lamp
         // helper; retain persistence when the compound ID is available.
         const lampId = lamp.tags?.find((tag) => tag.includes(".") && !tag.startsWith("room:"));
         if (lampId) state?.set(lampId, "lightOn", value);
+        if (activated && !restore) refillAmmo(state);
         if (checkpoint && value) checkpointLamp(state, lamp);
     };
     // Restoring a saved switch during room construction is not a new lamp
-    // activation and must not overwrite the room-entry checkpoint.
-    setLampLightOn(initialNubOn, false);
+    // activation and must not overwrite the room-entry checkpoint or refill ammo.
+    setLampLightOn(initialNubOn, false, true);
 
     const plate = k.add([
         k.rect(16, 24),
@@ -307,7 +313,8 @@ export function createLightDirector(k, id, lamp, lighting, player, state) {
 // block light (they're made of shadow).
 //
 // `opts`: x, y (patrol center), xRange (horizontal half-extent),
-// yAmp (vertical bob amplitude), speed (rad/s), phase, scale.
+// yAmp (vertical bob amplitude), speed (rad/s), phase, scale, health,
+// repelUntil. Health defaults to one so later encounters can use tougher wisps.
 export function createEnemy(k, id, player, opts = {}, state) {
     const {
         x = 400,
@@ -317,6 +324,8 @@ export function createEnemy(k, id, player, opts = {}, state) {
         speed = 0.7,
         phase = 0,
         scale = 0.4,
+        health = 1,
+        repelUntil = 0,
     } = opts;
     const room = id.split('.')[0];
     bindResources(state, { k, player });
@@ -331,16 +340,95 @@ export function createEnemy(k, id, player, opts = {}, state) {
         id,
         `room:${room}`,
     ]);
+    const initialHealth = Number(health);
+    const initialRepelUntil = Number(repelUntil);
+    enemy.health = Number.isFinite(initialHealth) && initialHealth > 0 ? initialHealth : 1;
+    enemy.repelUntil = Number.isFinite(initialRepelUntil) ? initialRepelUntil : 0;
+    enemy.repelFrom = null;
 
+    const REPEL_SPEED = 220;
+    const LAMP_PUSH_SPEED = 55;
+    const MAX_REPEL_OFFSET = 140;
     let t = phase;
+    // Offset from the sinusoidal patrol path. Keeping this separate lets a
+    // lamp push accumulate instead of being erased by the next patrol update.
+    let pushX = 0;
+    let pushY = 0;
     const update = k.onUpdate(() => {
         if (!enemy.exists()) {
             update.cancel();
             return;
         }
-        t += k.dt() * speed;
-        enemy.pos.x = x + Math.sin(t) * xRange;
-        enemy.pos.y = y + Math.sin(t * 1.6 + phase) * yAmp;
+        if (enemy.health <= 0) {
+            enemy.destroy();
+            update.cancel();
+            return;
+        }
+        const dt = k.dt();
+        const now = k.time();
+        const lamp = getLampInfluence(state, enemy);
+        const repelling = now < enemy.repelUntil;
+        if (repelling) {
+            // A flare interrupts patrol for one second and carries the wisp
+            // away from the flare origin. The offset remains after the repel
+            // so the patrol does not snap back to its old position.
+            const source = enemy.repelFrom || lamp?.center ||
+                { x: enemy.pos.x - 1, y: enemy.pos.y };
+            let dx = enemy.pos.x - source.x;
+            let dy = enemy.pos.y - source.y;
+            let length = Math.hypot(dx, dy);
+            if (length < 1) {
+                dx = 1;
+                dy = 0;
+                length = 1;
+            }
+            pushX += (dx / length) * REPEL_SPEED * dt;
+            pushY += (dy / length) * REPEL_SPEED * dt;
+            const pushLength = Math.hypot(pushX, pushY);
+            if (pushLength > MAX_REPEL_OFFSET) {
+                pushX = (pushX / pushLength) * MAX_REPEL_OFFSET;
+                pushY = (pushY / pushLength) * MAX_REPEL_OFFSET;
+            }
+            enemy.pos.x = x + Math.sin(t) * xRange + pushX;
+            enemy.pos.y = y + Math.sin(t * 1.6 + phase) * yAmp + pushY;
+        } else {
+            // Lamp light halves patrol speed even while its push is active.
+            t += dt * speed * (lamp ? 0.5 : 1);
+            const targetX = x + Math.sin(t) * xRange;
+            const targetY = y + Math.sin(t * 1.6 + phase) * yAmp;
+            if (lamp) {
+                let dx = enemy.pos.x - lamp.center.x;
+                let dy = enemy.pos.y - lamp.center.y;
+                let length = Math.hypot(dx, dy);
+                if (length < 1) {
+                    dx = targetX - lamp.center.x;
+                    dy = targetY - lamp.center.y;
+                    length = Math.hypot(dx, dy);
+                }
+                if (length < 1) {
+                    dx = 1;
+                    dy = 0;
+                    length = 1;
+                }
+                pushX += (dx / length) * LAMP_PUSH_SPEED * dt;
+                pushY += (dy / length) * LAMP_PUSH_SPEED * dt;
+                const pushLength = Math.hypot(pushX, pushY);
+                if (pushLength > MAX_REPEL_OFFSET) {
+                    pushX = (pushX / pushLength) * MAX_REPEL_OFFSET;
+                    pushY = (pushY / pushLength) * MAX_REPEL_OFFSET;
+                }
+            } else {
+                const decay = Math.exp(-4 * dt);
+                pushX *= decay;
+                pushY *= decay;
+                if (Math.hypot(pushX, pushY) < 0.1) {
+                    pushX = 0;
+                    pushY = 0;
+                }
+            }
+            enemy.pos.x = targetX + pushX;
+            enemy.pos.y = targetY + pushY;
+        }
         // Wisp contact spends one health pip and uses the shared damage
         // rules for knockback and the 1.2-second invulnerability window.
         if (player && player.exists() && enemy.isColliding(player)) {
@@ -369,6 +457,22 @@ export function createEnemy(k, id, player, opts = {}, state) {
             }
         }
     });
+
+    enemy.takeDamage = (amount, source) => {
+        const damage = Number(amount);
+        if (!enemy.exists() || !Number.isFinite(damage) || damage <= 0) return false;
+        const sourcePos = source?.pos || source;
+        if (sourcePos && Number.isFinite(sourcePos.x) && Number.isFinite(sourcePos.y)) {
+            enemy.repelFrom = { x: sourcePos.x, y: sourcePos.y };
+            enemy.repelUntil = k.time() + 1;
+        }
+        enemy.health = Math.max(0, enemy.health - damage);
+        if (enemy.health <= 0) {
+            enemy.destroy();
+            update.cancel();
+        }
+        return true;
+    };
 
     return enemy;
 }

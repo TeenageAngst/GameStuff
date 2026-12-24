@@ -34,6 +34,15 @@ export function getObjective(state) {
             : TEXTS["objective.hallway1"];
     }
 
+    // An unlocked seal remains actionable even after the player returns to
+    // main; don't replace its guidance with the generic remaining-seal text.
+    if (!emptySeal && readFlag(state, "empty", "sealUnlocked")) {
+        return TEXTS["objective.emptyReady"];
+    }
+    if (!hallwaySeal && readFlag(state, "hallway1", "sealUnlocked")) {
+        return TEXTS["objective.hallway1Ready"];
+    }
+
     if (emptySeal || hallwaySeal) {
         return TEXTS["objective.remaining"];
     }

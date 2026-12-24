@@ -1,6 +1,6 @@
 import { createNarrative, createLight, createStat, createLightDirector, createLightSwitch, createEnemy, createGem } from './objects.js';
 import { TEXTS } from './texts.js';
-import { bindResources, getCheckpoint, setCheckpoint } from './systems/resources.js';
+import { bindResources, setCheckpoint, updateLightRecovery } from './systems/resources.js';
 import { getObjective } from './systems/objective.js';
 
 // Room manager: builds rooms from a data-driven registry, with fade transitions.
@@ -261,12 +261,9 @@ const ROOMS = {
             ];
             const enemies = wispDefs.map((def, i) =>
                 createEnemy(k, `hallway1.enemy.wisp${i}`, player, {
-                    x: def.x,
+                    ...def,
                     y: roomH / 2,
-                    xRange: def.xRange,
                     yAmp: 55,
-                    speed: def.speed,
-                    phase: def.phase,
                 }, state)
             );
             objects.push(...enemies);
@@ -775,6 +772,7 @@ export function createRooms(k, player, lighting, ui, state) {
                 }
             }
         } else {
+            updateLightRecovery(state);
             updateMemorySealConditions();
             const objectiveChanged = refreshObjective(false);
             if (objectiveChanged && objectiveReady) {
@@ -798,6 +796,8 @@ export function createRooms(k, player, lighting, ui, state) {
     // Start in the main room.
     buildRoom(ROOM_IDS.MAIN);
     currentRoom = ROOM_IDS.MAIN;
+    // Preserve the room-state representation without creating a checkpoint.
+    state?.set("room", "current", currentRoom);
     lighting.setDarkness(ROOMS[ROOM_IDS.MAIN].darkness);
 
     const rooms = {
@@ -814,13 +814,9 @@ export function createRooms(k, player, lighting, ui, state) {
         rewindTo,
     };
     bindResources(state, { k, player, lighting, rooms });
-    if (!getCheckpoint(state)) {
-        const initialSpawn = placePlayerAt(currentRoom, {
-            x: player.pos.x,
-            y: player.pos.y,
-        });
-        if (initialSpawn) setCheckpoint(state, currentRoom, initialSpawn);
-    }
+    // Do not turn the player's initial position into a checkpoint. If no
+    // door-entry or lamp-activation checkpoint exists, rewind uses the main
+    // room's default entrance.
     refreshObjective(false);
     objectiveReady = true;
     return rooms;

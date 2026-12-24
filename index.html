@@ -20,9 +20,10 @@
             display: block;
         }
 
-        /* HUD side panel (placeholder, left of the canvas). A narrow
-           vertical strip. Values are driven by a mock state object
-           (window.hud); no game system reads them yet. */
+        /* HUD side panel (left of the canvas). A narrow vertical strip.
+           Values are driven by the shared GameState `player` bucket through
+           subscriptions; gameplay systems write health, ammo, equipped item,
+           and power, and the HUD renders those state changes. */
         #hud {
             display: flex;
             flex-direction: column;

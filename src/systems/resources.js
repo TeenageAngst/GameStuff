@@ -15,7 +15,11 @@ const SHADOW_STEP_IFRAMES = 0.25;
 const DAMAGE_IFRAMES = 1.2;
 const KNOCKBACK_POWER = 380;
 const FLARE_DURATION = 0.45;
-const FLARE_RADIUS = 220;
+export const FLARE_RADIUS = 220;
+export const LIGHT_RADIUS = 220;
+const LIGHT_POWER_REGEN = 20;
+const MAX_AMMO = 3;
+const MAX_POWER = 100;
 
 function canUseWeakMapKey(value) {
     return (typeof value === "object" && value !== null) || typeof value === "function";
@@ -57,6 +61,102 @@ function writeStat(state, key, value) {
 
 function runtimeFor(state) {
     return canUseWeakMapKey(state) ? runtimes.get(state) : undefined;
+}
+
+// Use the same top-left/scale convention as the lighting overlay so gameplay
+// pools line up with the visible illumination, including growing flare bursts.
+export function lightCenter(light) {
+    if (!light?.pos) return null;
+    const sx = typeof light.scale === "number"
+        ? Math.abs(light.scale)
+        : Math.abs(light.scale?.x ?? 1);
+    const sy = typeof light.scale === "number"
+        ? Math.abs(light.scale)
+        : Math.abs(light.scale?.y ?? 1);
+    const width = (light.width || (light.radius ? light.radius * 2 : 32)) * sx;
+    const height = (light.height || (light.radius ? light.radius * 2 : 32)) * sy;
+    return {
+        x: light.pos.x + width / 2,
+        y: light.pos.y + height / 2,
+    };
+}
+
+function activeLights(state, room, lampsOnly = false) {
+    const k = runtimeFor(state)?.k;
+    if (!k || typeof k.get !== "function") return [];
+    const tag = lampsOnly ? "lamp" : "light";
+    const lights = k.get(tag) || [];
+    return lights.filter((light) => {
+        if (!light || (typeof light.exists === "function" && !light.exists()) || !light.lightOn) {
+            return false;
+        }
+        const tags = light.tags || [];
+        return tags.length === 0 || tags.includes(`room:${room}`);
+    });
+}
+
+// Return the nearest active lamp pool containing a wisp. The enemy update uses
+// this to slow its patrol and apply a persistent push away from the lamp.
+export function getLampInfluence(state, object) {
+    const point = normalizeSpawn(object?.pos);
+    if (!point) return null;
+    const runtime = runtimeFor(state);
+    const room = runtime?.rooms?.currentRoom ||
+        (state && typeof state.get === "function"
+            ? state.get("room", "current", "main")
+            : "main");
+    let nearest = null;
+    for (const light of activeLights(state, room, true)) {
+        const center = lightCenter(light);
+        if (!center) continue;
+        const distance = Math.hypot(point.x - center.x, point.y - center.y);
+        if (distance <= LIGHT_RADIUS && (!nearest || distance < nearest.distance)) {
+            nearest = { light, center, distance };
+        }
+    }
+    return nearest;
+}
+
+// Lamp activation is an ammo recovery event; flare bursts deliberately do not
+// call this function. Keep it independent of the runtime so standalone state
+// users get the same resource rule.
+export function refillAmmo(state) {
+    if (!state) return false;
+    const ammo = Number(readStat(state, "ammo", NaN));
+    if (ammo === MAX_AMMO) return false;
+    writeStat(state, "ammo", MAX_AMMO);
+    return true;
+}
+
+// Regenerate once per frame while the player is in any active light pool.
+// Multiple overlapping pools do not stack the 20/second rate.
+export function updateLightRecovery(state) {
+    const runtime = runtimeFor(state);
+    const player = playerFor(state);
+    if (!runtime?.k || typeof runtime.k.get !== "function" ||
+        !hasPlayerPosition(player) || player.frozen) {
+        return false;
+    }
+    const storedPower = Number(readStat(state, "power", MAX_POWER));
+    if (!Number.isFinite(storedPower) || storedPower >= MAX_POWER) return false;
+    const dt = Number(runtime.k.dt());
+    if (!Number.isFinite(dt) || dt <= 0) return false;
+    const room = runtime.rooms?.currentRoom ||
+        (state && typeof state.get === "function"
+            ? state.get("room", "current", "main")
+            : "main");
+    const inLight = activeLights(state, room).some((light) => {
+        const center = lightCenter(light);
+        return center && Math.hypot(
+            player.pos.x - center.x,
+            player.pos.y - center.y,
+        ) <= LIGHT_RADIUS;
+    });
+    if (!inLight) return false;
+    const power = Math.min(MAX_POWER, Math.max(0, storedPower) + LIGHT_POWER_REGEN * dt);
+    if (power === storedPower) return false;
+    writeStat(state, "power", power);
+    return true;
 }
 
 function playerFor(state, explicitPlayer) {
@@ -151,7 +251,22 @@ export function checkpointLamp(state, lamp) {
     return spawn ? setCheckpoint(state, room, spawn) : null;
 }
 
-function createFlare(runtime, player) {
+function applyFlareDamage(state, origin, room) {
+    const k = runtimeFor(state)?.k;
+    if (!k || typeof k.get !== "function") return;
+    for (const enemy of k.get("enemy") || []) {
+        if (!enemy || (typeof enemy.exists === "function" && !enemy.exists())) continue;
+        const tags = enemy.tags || [];
+        if (tags.length > 0 && !tags.includes(`room:${room}`)) continue;
+        const point = normalizeSpawn(enemy.pos);
+        if (!point || Math.hypot(point.x - origin.x, point.y - origin.y) > FLARE_RADIUS) continue;
+        if (typeof enemy.takeDamage === "function") {
+            enemy.takeDamage(1, origin);
+        }
+    }
+}
+
+function createFlare(state, runtime, player) {
     const { k, lighting } = runtime;
     if (!k || typeof k.add !== "function" || !player?.pos) return;
 
@@ -167,6 +282,7 @@ function createFlare(runtime, player) {
         "transient",
         "projectile",
         "flare",
+        "light",
         `room:${room}`,
         {
             lightOn: true,
@@ -179,6 +295,10 @@ function createFlare(runtime, player) {
         lighting.register(burst);
         burst.intensity = 1;
     }
+
+    // Each burst applies one hit to each wisp in its radial area. The wisp's
+    // own damage method handles health, repel, destruction, and handler cleanup.
+    applyFlareDamage(state, origin, room);
 
     if (typeof k.onUpdate !== "function") return;
     let elapsed = 0;
@@ -221,7 +341,7 @@ export function useFlare(state) {
     // Check before writing or creating anything: an empty flare is a true
     // no-op, including no visual burst and no subscriber notification.
     writeStat(state, "ammo", ammo - 1);
-    createFlare(runtime, player);
+    createFlare(state, runtime, player);
     return true;
 }
 
