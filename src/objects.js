@@ -44,8 +44,9 @@ export function createNarrative(k, id, pos, ui) {
 // `color` is an optional [r, g, b] array that tints the light's glow and
 // core (e.g. [80, 255, 120] for green). When omitted, the lighting system
 // falls back to warm white. The lamp sprite is also tinted to match.
-export function createLight(k, id, pos, lighting, color) {
+export function createLight(k, id, pos, lighting, color, state) {
     const room = id.split('.')[0];
+    const initialLightOn = state?.get(id, "lightOn", false) ?? false;
     const components = [
         k.sprite("lamp.png"),
         k.scale(2),
@@ -56,13 +57,13 @@ export function createLight(k, id, pos, lighting, color) {
         id,
         `room:${room}`,
         {
-            lightOn: false,
+            lightOn: initialLightOn,
             lightColor: color,
             // When a wall switch (or another fixture) owns this lamp, direct
             // interaction is disabled and only the switch can flip it.
             directToggle: true,
             interact: () => {
-                if (light.directToggle) light.lightOn = !light.lightOn;
+                if (light.directToggle) light.setLightOn(!light.lightOn);
             },
         }
     ];
@@ -72,6 +73,11 @@ export function createLight(k, id, pos, lighting, color) {
         components.push(k.color(color[0], color[1], color[2]));
     }
     const light = k.add(components);
+    // Keep direct interaction and wall-switch writes on one persistence path.
+    light.setLightOn = (value) => {
+        light.lightOn = value;
+        state?.set(id, "lightOn", value);
+    };
 
     if (lighting) {
         lighting.register(light);
@@ -85,8 +91,23 @@ export function createLight(k, id, pos, lighting, color) {
 // `lightOn`, and the nub visibly flips up (on) / down (off) to match.
 // `lamp` is the light object returned by createLight; its own directToggle
 // is usually disabled so the switch is the only way to flip it.
-export function createLightSwitch(k, id, pos, lamp) {
+export function createLightSwitch(k, id, pos, lamp, state) {
     const room = id.split('.')[0];
+    const savedNubOn = state?.get(id, "nubOn", lamp.lightOn);
+    const initialNubOn = savedNubOn ?? lamp.lightOn ?? false;
+    const setLampLightOn = (value) => {
+        if (typeof lamp.setLightOn === "function") {
+            lamp.setLightOn(value);
+            return;
+        }
+        lamp.lightOn = value;
+        // Factories used outside the normal room path may not have the lamp
+        // helper; retain persistence when the compound ID is available.
+        const lampId = lamp.tags?.find((tag) => tag.includes(".") && !tag.startsWith("room:"));
+        if (lampId) state?.set(lampId, "lightOn", value);
+    };
+    setLampLightOn(initialNubOn);
+
     const plate = k.add([
         k.rect(16, 24),
         k.pos(pos),
@@ -98,15 +119,17 @@ export function createLightSwitch(k, id, pos, lamp) {
         `room:${room}`,
         {
             interact: () => {
-                lamp.lightOn = !lamp.lightOn;
-                nub.pos.y = pos[1] + (lamp.lightOn ? -5 : 5);
+                const lightOn = !lamp.lightOn;
+                setLampLightOn(lightOn);
+                nub.pos.y = pos[1] + (lightOn ? -5 : 5);
+                state?.set(id, "nubOn", lightOn);
             },
         },
     ]);
     // Toggle nub: rides on the plate, up when the lamp is on.
     const nub = k.add([
         k.rect(6, 10),
-        k.pos(pos[0], pos[1] + 5), // lamp starts off, so the nub starts down
+        k.pos(pos[0], pos[1] + (initialNubOn ? -5 : 5)),
         k.anchor("center"),
         k.color(90, 85, 75),
         `room:${room}`,
@@ -131,7 +154,7 @@ export function createLightSwitch(k, id, pos, lamp) {
 // `lamp` is the light object returned by createLight. The housing is
 // centered on the lamp's rendered center (mirroring lightCenter in
 // lighting.js), not on its top-left pos.
-export function createLightDirector(k, id, lamp, lighting, player) {
+export function createLightDirector(k, id, lamp, lighting, player, state) {
     const room = id.split('.')[0];
     const R_IN = 26;         // inner radius of the ring
     const R_OUT = 34;        // outer radius of the ring
@@ -154,7 +177,7 @@ export function createLightDirector(k, id, lamp, lighting, player) {
     const cy = lamp.pos.y + ((lamp.height || 32) * sy) / 2;
 
     // Current rotation in radians (0 = aperture faces east).
-    let angle = 0;
+    let angle = state?.get(id, "angle", 0) ?? 0;
 
     // Solid arc bounds (local, aperture centered on the +x axis). These drive
     // the shadow geometry; the rendered sprite is baked to match them.
@@ -261,7 +284,11 @@ export function createLightDirector(k, id, lamp, lighting, player) {
             while (diff > Math.PI) diff -= 2 * Math.PI;
             while (diff < -Math.PI) diff += 2 * Math.PI;
             const step = ROT_SPEED * k.dt();
-            angle = Math.abs(diff) < step ? playerAngle : angle + Math.sign(diff) * step;
+            const nextAngle = Math.abs(diff) < step ? playerAngle : angle + Math.sign(diff) * step;
+            if (nextAngle !== angle) {
+                angle = nextAngle;
+                state?.set(id, "angle", angle);
+            }
             place();
         }
     });
@@ -334,12 +361,14 @@ export function createEnemy(k, id, player, opts = {}) {
 }
 
 // Creates a stat-modifier object that toggles the player's speed.
-export function createStat(k, id, pos, player) {
+export function createStat(k, id, pos, player, state) {
     if (!player || typeof player.speed === 'undefined') {
         console.error(`[createStat] Invalid player object provided for "${id}"`);
         return null;
     }
     const room = id.split('.')[0];
+    const savedSpeed = state?.get(id, "speed", player.speed);
+    if (savedSpeed !== undefined) player.speed = savedSpeed;
     return k.add([
         k.rect(32, 32),
         k.pos(pos),
@@ -352,6 +381,7 @@ export function createStat(k, id, pos, player) {
         {
             interact: () => {
                 player.speed = player.speed === 200 ? 100 : 200;
+                state?.set(id, "speed", player.speed);
             }
         }
     ]);

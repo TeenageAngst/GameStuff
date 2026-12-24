@@ -31,16 +31,21 @@ const ROOMS = {
         height: null, // Use default H
         darkness: 0.65,
         build(k, ctx) {
-            const { W, H, player, lighting, ui, createDoor } = ctx;
+            const { W, H, player, lighting, ui, createDoor, state } = ctx;
             const objects = [];
+            const savedSpeed = state?.get("main.stat.speed", "speed", player.speed);
+            if (savedSpeed !== undefined) player.speed = savedSpeed;
             // Floating gems (were plain squares): green shows the narrative
             // text, red toggles speed. Both bob, spin, and stay interactable.
             objects.push(createGem(k, "main.narrative.air", [200, 200], "gem-green", {
                 interact: () => ui.show(TEXTS["main.narrative.air"]),
             }));
-            objects.push(createLight(k, "main.environment.light", [400, 200], lighting));
+            objects.push(createLight(k, "main.environment.light", [400, 200], lighting, undefined, state));
             objects.push(createGem(k, "main.stat.speed", [600, 200], "gem-red", {
-                interact: () => { player.speed = player.speed === 200 ? 100 : 200; },
+                interact: () => {
+                    player.speed = player.speed === 200 ? 100 : 200;
+                    state?.set("main.stat.speed", "speed", player.speed);
+                },
             }));
             const doorSouth = createDoor("main.door.south", [W / 2 - 24, H - 88], ROOM_IDS.EMPTY);
             objects.push(doorSouth, doorSouth.frame, doorSouth.handle);
@@ -60,7 +65,7 @@ const ROOMS = {
         height: null, // Use default H
         darkness: 0.7,
         build(k, ctx) {
-            const { W, H, createDoor, lighting, player } = ctx;
+            const { W, H, createDoor, lighting, player, state } = ctx;
             const objects = [];
             const WALL = 24;
             // Floor: a large, bright, clearly defined surface.
@@ -79,21 +84,21 @@ const ROOMS = {
             // Two colored lamps placed close together so their pools overlap
             // significantly. The room is dark, so each lamp carves out a pool
             // of its own color; where the pools overlap the hues blend.
-            objects.push(createLight(k, "empty.light.green", [W * 0.40, H * 0.45], lighting, [80, 255, 120]));
+            objects.push(createLight(k, "empty.light.green", [W * 0.40, H * 0.45], lighting, [80, 255, 120], state));
             // The red lamp lives inside the director housing, so it can't be
             // toggled directly — the wall switch beside the door owns it.
-            const redLamp = createLight(k, "empty.light.red", [W * 0.60, H * 0.45], lighting, [255, 70, 60]);
+            const redLamp = createLight(k, "empty.light.red", [W * 0.60, H * 0.45], lighting, [255, 70, 60], state);
             redLamp.directToggle = false;
             // Render above the director housing (added later, so it would
             // otherwise cover the lamp sprite).
             redLamp.z = 1;
             objects.push(redLamp);
             // Wall switch for the red lamp, on the north wall by the door.
-            objects.push(...createLightSwitch(k, "empty.switch.red", [W / 2 + 60, WALL / 2], redLamp));
+            objects.push(...createLightSwitch(k, "empty.switch.red", [W / 2 + 60, WALL / 2], redLamp, state));
             // A light director: a small ring housing around the red lamp with a
             // single aperture. The player pushes the housing to spin it,
             // sweeping the beam around the room.
-            objects.push(...createLightDirector(k, "empty.director.main", redLamp, lighting, player));
+            objects.push(...createLightDirector(k, "empty.director.main", redLamp, lighting, player, state));
             // A door back to the main room.
             const door = createDoor("empty.door.north", [W / 2 - 24, WALL], ROOM_IDS.MAIN);
             objects.push(door, door.frame, door.handle);
@@ -109,7 +114,7 @@ const ROOMS = {
         height: 300, // 600 * 0.5
         darkness: 0.7,
         build(k, ctx) {
-            const { W, H, createDoor, lighting, player } = ctx;
+            const { W, H, createDoor, lighting, player, state } = ctx;
             const roomW = 4000;
             const roomH = 300;
             const objects = [];
@@ -151,7 +156,7 @@ const ROOMS = {
                 const y = roomH / 2;
                 const color = colors[i];
                 const sideOffset = (i % 2 === 0) ? -40 : 40;
-                const light = createLight(k, `hallway1.light.${i}`, [x, y + sideOffset], lighting, color);
+                const light = createLight(k, `hallway1.light.${i}`, [x, y + sideOffset], lighting, color, state);
                 light.z = 1; // Ensure lights are visible above the floor
                 objects.push(light);
             }
@@ -251,7 +256,7 @@ const ROOMS = {
     },
 };
 
-export function createRooms(k, player, lighting, ui) {
+export function createRooms(k, player, lighting, ui, state) {
     const W = k.width();
     const H = k.height();
 
@@ -290,11 +295,13 @@ export function createRooms(k, player, lighting, ui) {
             `room:${room}`,
             {
                 isDoor: true,
+                opened: state?.get(id, "opened", false) ?? false,
                 // The room this door leads to — used on arrival to spawn
                 // the player at the matching door instead of the room's
                 // default entry point.
                 targetRoom: target,
                 interact: () => {
+                    state?.set(id, "opened", true);
                     transitionTo(target, arrivalMessage);
                 },
             }
@@ -320,7 +327,7 @@ export function createRooms(k, player, lighting, ui) {
     function buildRoom(roomId) {
         roomObjects = [];
         const room = ROOMS[roomId];
-        const ctx = { W, H, player, lighting, ui, createDoor };
+        const ctx = { W, H, player, lighting, ui, createDoor, state };
         const objects = room.build(k, ctx);
         roomObjects.push(...objects);
         // Register objects tagged "shadowCaster" so they block light and

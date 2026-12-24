@@ -5,6 +5,7 @@ import { createNarrative, createLight, createStat, createLightDirector, createLi
 import { createBackground } from './src/background.js';
 import { createLighting } from './src/lighting.js';
 import { createRooms, ROOM_IDS } from './src/rooms.js';
+import { createGameState } from './src/state.js';
 import { createHud } from './src/hud.js';
 import { TEXTS } from './src/texts.js';
 
@@ -16,6 +17,9 @@ const k = kaplay({
 });
 
 window.k = k;
+
+const gameState = createGameState();
+window.gameState = gameState;
 
 // HUD side panel: a DOM element left of the canvas, driven by mock state.
 // No game system reads it yet; exposed for playtesting and future tests.
@@ -94,13 +98,13 @@ k.onLoad(() => {
     // Expose factories for testing (tests create objects at runtime).
     // Naming convention: <room>.<type>.<name>
     window.createNarrative = (id, pos, ui) => createNarrative(k, id, pos, ui);
-    window.createLight = (id, pos) => createLight(k, id, pos, lighting);
-    window.createStat = (id, pos, player) => createStat(k, id, pos, player);
-    window.createLightDirector = (id, lamp) => createLightDirector(k, id, lamp, lighting, player);
-    window.createLightSwitch = (id, pos, lamp) => createLightSwitch(k, id, pos, lamp);
+    window.createLight = (id, pos) => createLight(k, id, pos, lighting, undefined, gameState);
+    window.createStat = (id, pos, player) => createStat(k, id, pos, player, gameState);
+    window.createLightDirector = (id, lamp) => createLightDirector(k, id, lamp, lighting, player, gameState);
+    window.createLightSwitch = (id, pos, lamp) => createLightSwitch(k, id, pos, lamp, gameState);
 
     // Room manager: builds rooms from the data-driven registry and
     // handles door transitions.
-    const rooms = createRooms(k, player, lighting, ui);
+    const rooms = createRooms(k, player, lighting, ui, gameState);
     window.rooms = rooms;
 });
