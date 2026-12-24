@@ -101,6 +101,26 @@ module.exports = {
     if (leaked > 0) fail(`${leaked} hallway update handler(s) still running after leaving`);
     console.log('PASS: all hallway update handlers cancelled after leaving');
 
+    // The two handlers registered while building the destination main room
+    // belong to its gems. They must remain active rather than being cancelled
+    // along with the departing hallway's handlers.
+    const destination = await page.evaluate(() => {
+      const handlers = window.__handlers.slice(window.__hallwayHandlers.length);
+      const gemsActive = ['main.narrative.air', 'main.stat.speed'].every((id) => {
+        const gem = window.k.get(id)[0];
+        return !!gem && gem.exists();
+      });
+      return {
+        registered: handlers.length,
+        active: handlers.filter((h) => !h.cancelled).length,
+        gemsActive,
+      };
+    });
+    if (destination.registered !== 2 || destination.active !== 2 || !destination.gemsActive) {
+      fail(`Destination main gem handlers wrong: ${JSON.stringify(destination)}`);
+    }
+    console.log('PASS: both destination main-room gem handlers remain active');
+
     // Verify room-scoped cleanup after the transition, not just handler
     // cancellation. Destroyed objects may still be returned by k.get(), so
     // only count objects that still exist.
@@ -134,6 +154,64 @@ module.exports = {
       fail('Destination main-room lighting is missing or unregistered');
     }
     console.log('PASS: hallway objects, shadows, and interactions are gone; main lighting remains');
+
+    // Exercise the controller-confirmed main -> empty -> main route. Snapshot
+    // the main-room handlers before departure so their cancellation is checked
+    // too, then retain the empty-room handlers for the return-trip assertion.
+    await page.evaluate(() => {
+      window.__handlersBeforeEmpty = window.__handlers.slice();
+      window.k.get('main.door.south')[0].interact();
+    });
+    await page.waitForFunction(
+      () => window.rooms.currentRoom === 'empty' && !window.rooms.isTransitioning(),
+      null, { timeout: 8000 });
+    await sleep(200);
+    const emptyEntry = await page.evaluate(() => {
+      const previous = window.__handlersBeforeEmpty;
+      const emptyHandlers = window.__handlers.slice(previous.length);
+      window.__emptyHandlers = emptyHandlers;
+      window.__emptyHandlerCount = window.__handlers.length;
+      return {
+        previousActive: previous.filter((h) => !h.cancelled).length,
+        emptyRegistered: emptyHandlers.length,
+        emptyActive: emptyHandlers.filter((h) => !h.cancelled).length,
+      };
+    });
+    if (emptyEntry.previousActive !== 0) {
+      fail(`${emptyEntry.previousActive} main update handler(s) still running in empty room`);
+    }
+    if (emptyEntry.emptyRegistered === 0 ||
+        emptyEntry.emptyActive !== emptyEntry.emptyRegistered) {
+      fail(`Empty-room handlers not active on entry: ${JSON.stringify(emptyEntry)}`);
+    }
+    console.log('PASS: main handlers cancel in empty room; empty handlers remain active');
+
+    await page.evaluate(() => window.k.get('empty.door.north')[0].interact());
+    await page.waitForFunction(
+      () => window.rooms.currentRoom === 'main' && !window.rooms.isTransitioning(),
+      null, { timeout: 8000 });
+    await sleep(200);
+    const emptyReturn = await page.evaluate(() => {
+      const handlers = window.__handlers.slice(window.__emptyHandlerCount);
+      const gemsActive = ['main.narrative.air', 'main.stat.speed'].every((id) => {
+        const gem = window.k.get(id)[0];
+        return !!gem && gem.exists();
+      });
+      return {
+        emptyLeaked: window.__emptyHandlers.filter((h) => !h.cancelled).length,
+        destinationRegistered: handlers.length,
+        destinationActive: handlers.filter((h) => !h.cancelled).length,
+        gemsActive,
+      };
+    });
+    if (emptyReturn.emptyLeaked !== 0) {
+      fail(`${emptyReturn.emptyLeaked} empty update handler(s) still running after returning to main`);
+    }
+    if (emptyReturn.destinationRegistered !== 2 ||
+        emptyReturn.destinationActive !== 2 || !emptyReturn.gemsActive) {
+      fail(`Empty -> main destination gem handlers wrong: ${JSON.stringify(emptyReturn)}`);
+    }
+    console.log('PASS: empty handlers cancel and both main gem handlers remain active after empty -> main');
 
     console.log('ALL ROOM CLEANUP TESTS PASSED');
   },

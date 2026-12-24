@@ -51,7 +51,7 @@ module.exports = {
       lampOn: window.k.get('main.environment.light')[0].lightOn,
       savedLamp: window.gameState.get('main.environment.light', 'lightOn', false),
       speed: window.player.speed,
-      savedSpeed: window.gameState.get('main.stat.speed', 'speed', 200),
+      savedSpeed: window.gameState.get('player', 'speed', 200),
     }));
     assert.deepEqual(mainAfterInteraction, {
       lampOn: true,
@@ -127,12 +127,15 @@ module.exports = {
     const savedDirectorAngle = await page.evaluate(() =>
       window.gameState.get('empty.director.main', 'angle', 0));
 
+    // Reset the live value so re-entry must restore speed from the player
+    // bucket rather than merely retaining it on the persistent player object.
+    await page.evaluate(() => { window.player.speed = 200; });
     await transition(page, 'empty.door.north', 'main');
     const mainAfterReturn = await page.evaluate(() => ({
       lampOn: window.k.get('main.environment.light')[0].lightOn,
       savedLamp: window.gameState.get('main.environment.light', 'lightOn', false),
       speed: window.player.speed,
-      savedSpeed: window.gameState.get('main.stat.speed', 'speed', 200),
+      savedSpeed: window.gameState.get('player', 'speed', 200),
     }));
     assert.deepEqual(mainAfterReturn, mainAfterInteraction);
     console.log('PASS: main lamp and speed survive a room round trip');

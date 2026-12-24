@@ -367,7 +367,7 @@ export function createStat(k, id, pos, player, state) {
         return null;
     }
     const room = id.split('.')[0];
-    const savedSpeed = state?.get(id, "speed", player.speed);
+    const savedSpeed = state?.get("player", "speed", player.speed);
     if (savedSpeed !== undefined) player.speed = savedSpeed;
     return k.add([
         k.rect(32, 32),
@@ -381,7 +381,7 @@ export function createStat(k, id, pos, player, state) {
         {
             interact: () => {
                 player.speed = player.speed === 200 ? 100 : 200;
-                state?.set(id, "speed", player.speed);
+                state?.set("player", "speed", player.speed);
             }
         }
     ]);

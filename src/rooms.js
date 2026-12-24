@@ -33,7 +33,7 @@ const ROOMS = {
         build(k, ctx) {
             const { W, H, player, lighting, ui, createDoor, state } = ctx;
             const objects = [];
-            const savedSpeed = state?.get("main.stat.speed", "speed", player.speed);
+            const savedSpeed = state?.get("player", "speed", player.speed);
             if (savedSpeed !== undefined) player.speed = savedSpeed;
             // Floating gems (were plain squares): green shows the narrative
             // text, red toggles speed. Both bob, spin, and stay interactable.
@@ -44,7 +44,7 @@ const ROOMS = {
             objects.push(createGem(k, "main.stat.speed", [600, 200], "gem-red", {
                 interact: () => {
                     player.speed = player.speed === 200 ? 100 : 200;
-                    state?.set("main.stat.speed", "speed", player.speed);
+                    state?.set("player", "speed", player.speed);
                 },
             }));
             const doorSouth = createDoor("main.door.south", [W / 2 - 24, H - 88], ROOM_IDS.EMPTY);
