@@ -49,10 +49,20 @@ async function waitForSeal(page, id) {
 async function objectiveLabel(page) {
   return page.evaluate(() => {
     const label = window.ui.objectiveText;
+    const screen = label.screenPos();
+    const width = label.width || 0;
+    const height = label.height || 0;
+    const onScreen = Boolean(screen &&
+      screen.x >= 0 && screen.y >= 0 &&
+      screen.x + width <= window.k.width() &&
+      screen.y + height <= window.k.height());
     return {
       pos: { x: label.pos.x, y: label.pos.y },
+      screenPos: screen ? { x: screen.x, y: screen.y } : null,
+      fixed: label.fixed === true,
       text: label.text,
       visible: label.exists() && label.opacity !== 0,
+      onScreen,
     };
   });
 }
@@ -110,22 +120,28 @@ module.exports = {
 
     const beforeCamera = await objectiveLabel(page);
     assert.deepEqual(beforeCamera.pos, { x: 16, y: 16 });
+    assert.deepEqual(beforeCamera.screenPos, { x: 16, y: 16 });
+    assert.equal(beforeCamera.fixed, true);
     assert.equal(beforeCamera.text, 'Collect the memory seal.');
     assert.equal(beforeCamera.visible, true);
+    assert.equal(beforeCamera.onScreen, true);
 
     await page.evaluate(() => {
       window.player.nextVulnAt = Infinity;
-      window.player.pos.x = 2968;
+      window.player.pos.x = 3027;
       window.player.pos.y = 150;
     });
-    await page.waitForFunction(() => Math.abs(window.k.camPos().x - 2968) < 2,
+    await page.waitForFunction(() => Math.abs(window.k.camPos().x - 3027) < 2,
       null,
       { timeout: 5000 });
     const afterCamera = await objectiveLabel(page);
     assert.deepEqual(afterCamera.pos, { x: 16, y: 16 });
+    assert.deepEqual(afterCamera.screenPos, { x: 16, y: 16 });
+    assert.equal(afterCamera.fixed, true);
     assert.equal(afterCamera.text, beforeCamera.text);
     assert.equal(afterCamera.visible, true);
-    console.log('PASS: objective label remains visible at (16,16) after hallway camera movement');
+    assert.equal(afterCamera.onScreen, true);
+    console.log('PASS: objective label remains screen-fixed at (16,16) with on-screen bounds after hallway camera movement');
 
     // Leave and return while the unlocked seal is still uncollected.
     await transition(page, 'hallway1.door.west', 'main');
