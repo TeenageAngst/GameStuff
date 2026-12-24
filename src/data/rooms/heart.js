@@ -82,7 +82,7 @@ export const heartRoom = {
                 ],
                 director,
                 state,
-                { lamp }
+                { lamp, requirePrism: true }
             );
             objects.push(receptor);
             return receptor;
@@ -123,14 +123,18 @@ export const heartRoom = {
                 encounterUpdate?.cancel?.();
                 return;
             }
-            const aligned = receptors.every((receptor, index) =>
-                receptor.active || state?.get(`heart.receptor.${index}`, "active", false)
-            );
-            if (!aligned && !readFlag(state, "heart", "receptorsAligned")) return;
-            if (!readFlag(state, "heart", "receptorsAligned")) {
+            if (readFlag(state, "heart", "ending")) return;
+            // Individual active flags are not enough: a fresh alignment must
+            // happen while the deployed Prism is producing two beams. This
+            // prevents the one-beam Aperture path from exposing the finale.
+            const deployed = Boolean(director.prismDeployed);
+            const aligned = deployed && receptors.every((receptor) => receptor.active);
+            const alreadyAligned = readFlag(state, "heart", "receptorsAligned");
+            if (!aligned && !alreadyAligned) return;
+            if (!alreadyAligned) {
                 state?.set("heart", "receptorsAligned", true);
             }
-            if (readFlag(state, "heart", "receptorsAligned")) {
+            if (alreadyAligned && deployed) {
                 for (const receptor of receptors) receptor.setActive(true);
             }
             spawnFinalWisp();

@@ -97,6 +97,9 @@ export function driveOffFinalWisp(state) {
 }
 
 export function chooseEnding(state, choice) {
+    // An ending is terminal for this run. Replay/new-game behavior belongs to
+    // the presentation plan and must not silently overwrite the choice here.
+    if (readFlag(state, "heart", "ending")) return false;
     if (!readFlag(state, "heart", "wispDrivenOff")) return false;
     if (choice !== "wake" && choice !== "dream") return false;
     if (typeof state.set !== "function") return false;

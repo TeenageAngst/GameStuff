@@ -107,8 +107,24 @@ export function createHeartLamp(k, id, pos, lighting, color, state, ui, options 
         ui?.show?.(TEXTS["heart.lamp.locked"]);
         return false;
     };
+    const showEnding = () => {
+        const ending = state && typeof state.get === "function"
+            ? state.get("heart", "ending", null)
+            : null;
+        if (!ending) return false;
+        const message = TEXTS[`heart.ending.${ending}`] || TEXTS[`heart.lamp.${ending}`];
+        if (!message) return false;
+        // A terminal ending never reopens the choice UI, even if a stale
+        // choice callback or a rebuilt lamp is interacted with afterwards.
+        ui?.clearChoices?.();
+        ui?.show?.(message);
+        return true;
+    };
     const choose = (choice) => {
-        if (!chooseEnding(state, choice)) return showLocked();
+        if (!chooseEnding(state, choice)) {
+            if (!showEnding()) showLocked();
+            return false;
+        }
         ui?.show?.(TEXTS[`heart.ending.${choice}`]);
         return true;
     };
@@ -117,6 +133,7 @@ export function createHeartLamp(k, id, pos, lighting, color, state, ui, options 
         lamp.recoverAmmo = options.recoverAmmo;
     }
     lamp.interact = () => {
+        if (showEnding()) return true;
         if (!readFlag(state, "heart", "wispDrivenOff")) {
             // Recovery is an explicit player action, never part of restoring
             // a saved lamp during room reconstruction.
@@ -193,6 +210,8 @@ export function createBeamReceptor(k, id, pos, director, state, options = {}) {
     const inactiveColor = options.inactiveColor || [70, 60, 90];
     const activeColor = options.activeColor || [255, 220, 120];
     const hitRadius = options.hitRadius ?? 18;
+    const prismRequired = options.requirePrism === true || options.prismOnly === true;
+    const prismDeployed = () => Boolean(director?.prismDeployed);
     const receptor = k.add([
         k.circle(14),
         k.pos(pos),
@@ -204,10 +223,16 @@ export function createBeamReceptor(k, id, pos, director, state, options = {}) {
         id,
         `room:${room}`,
     ]);
-    receptor.active = Boolean(state?.get(id, "active", false));
+    // Prism-only receptors do not restore a visible/active state while the
+    // Prism is undeployed. The stored latched value is retained for a later
+    // valid split-beam visit, but cannot complete a puzzle with one beam.
+    receptor.active = Boolean(state?.get(id, "active", false)) &&
+        (!prismRequired || prismDeployed());
     receptor.color = receptor.active ? activeColor : inactiveColor;
+    receptor.prismRequired = prismRequired;
     receptor.setActive = (value) => {
         const next = Boolean(value);
+        if (next && prismRequired && !prismDeployed()) return false;
         if (receptor.active === next) return next;
         receptor.active = next;
         receptor.color = next ? activeColor : inactiveColor;
@@ -223,6 +248,22 @@ export function createBeamReceptor(k, id, pos, director, state, options = {}) {
     const update = k.onUpdate(() => {
         if (!receptor.exists()) {
             update.cancel();
+            return;
+        }
+        // A single Aperture beam is never enough for a prism-only receptor.
+        // Keep the persistent latch, but make the live receptor inactive while
+        // deployment is off so it cannot contribute to puzzle completion.
+        if (prismRequired && !prismDeployed()) {
+            if (receptor.active) {
+                receptor.active = false;
+                receptor.color = inactiveColor;
+            }
+            return;
+        }
+        // Restore a previously earned latch only after the Prism is deployed
+        // again; this preserves puzzle progress without bypassing the tool.
+        if (prismRequired && !receptor.active && state?.get(id, "active", false)) {
+            receptor.setActive(true);
             return;
         }
         if (receptor.active) return;
@@ -251,6 +292,62 @@ export function createBeamReceptor(k, id, pos, director, state, options = {}) {
         }
     });
     return receptor;
+}
+
+// Creates a shadow gate that is solid in lamplight but yields in darkness or
+// while the player is shadow-stepping. Collision resolution is prevented only
+// while open, so the same room-owned body can be reused without leaking
+// handlers or recreating geometry on every frame.
+export function createShadowGate(k, id, pos, player, state, options = {}) {
+    const room = id.split('.')[0];
+    const gate = k.add([
+        k.rect(options.width ?? 36, options.height ?? 120),
+        k.pos(pos),
+        k.anchor("center"),
+        k.color(35, 25, 60),
+        k.opacity(0.85),
+        k.z(1),
+        k.area(),
+        k.body({ isStatic: true }),
+        "shadowGate",
+        id,
+        `room:${room}`,
+    ]);
+    gate.open = false;
+    gate.isOpen = false;
+    gate.blocking = true;
+
+    const refresh = () => {
+        const illuminated = Boolean(getLampInfluence(state, gate));
+        const open = !illuminated || Boolean(player?.shadowStep);
+        gate.open = open;
+        gate.isOpen = open;
+        gate.blocking = !open;
+        gate.opacity = open ? 0.25 : 0.85;
+        gate.color = open ? [70, 60, 110] : [35, 25, 60];
+    };
+
+    // Kaplay's body component emits this event before resolving a collision.
+    // Marking the collision resolved lets the player pass only while open.
+    const resolution = typeof gate.onBeforePhysicsResolve === "function"
+        ? gate.onBeforePhysicsResolve((collision) => {
+            if (gate.open) collision.preventResolution();
+        })
+        : null;
+    refresh();
+
+    let update;
+    if (typeof k.onUpdate === "function") {
+        update = k.onUpdate(() => {
+            if (!gate.exists()) {
+                update?.cancel?.();
+                resolution?.cancel?.();
+                return;
+            }
+            refresh();
+        });
+    }
+    return gate;
 }
 
 // Creates a wall-mounted light switch for a lamp: a small plate with a

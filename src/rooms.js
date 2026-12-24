@@ -349,7 +349,11 @@ export function createRooms(k, player, lighting, ui, state) {
 
     function createMemorySeal(roomId) {
         const id = `${roomId}.seal.memory`;
-        const pos = roomId === ROOM_IDS.EMPTY ? [W / 2, H * 0.65] : [244, 150];
+        const pos = roomId === ROOM_IDS.EMPTY
+            ? [W / 2, H * 0.65]
+            : roomId === ROOM_IDS.MIRROR
+                ? [W / 2, H * 0.75]
+                : [244, 150];
         return k.add([
             k.circle(14),
             k.pos(pos),
@@ -445,6 +449,22 @@ export function createRooms(k, player, lighting, ui, state) {
         } else if (roomId === ROOM_IDS.HALLWAY1) {
             const westDoor = findRoomObject("hallway1.door.west");
             if (westDoor && playerAtDoor(westDoor)) unlockMemorySeal(roomId);
+        } else if (roomId === ROOM_IDS.MIRROR) {
+            // The room's Prism-only receptors latch the puzzle flag. The
+            // generic seal manager then makes the third memory reward available.
+            if (state.get("mirror", "receptorsAligned", false) ||
+                state.get("mirror", "splitBeamComplete", false)) {
+                unlockMemorySeal(roomId);
+            }
+        } else if (roomId === ROOM_IDS.STAIR) {
+            // Crossing to the north door completes the gauntlet. The door's
+            // own canOpen rule still requires all three seals before Heart.
+            const northDoor = findRoomObject("stair.door.north");
+            if (northDoor && playerAtDoor(northDoor) &&
+                !state.get("stair", "gauntletComplete", false)) {
+                state.set("stair", "gauntletComplete", true);
+                refreshObjective(true);
+            }
         }
     }
 

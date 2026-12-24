@@ -332,6 +332,7 @@ export function createLighting(k) {
             light._splitStaticKeys = [null, null];
         }
 
+        const S = STATIC_R * 2;
         for (let index = 0; index < angles.length; index++) {
             const angle = angles[index];
             if (!Number.isFinite(angle)) continue;
@@ -339,12 +340,15 @@ export function createLighting(k) {
                 wx.toFixed(1) + "," + wy.toFixed(1) + "|" +
                 housing.pos.x + "," + housing.pos.y;
             let scv = light._splitStaticCanvases[index];
-            if (light._splitStaticKeys[index] !== staticKey ||
-                !scv || scv.width !== STATIC_R * 2) {
-                const S = STATIC_R * 2;
+            const needsAllocation = !scv || scv.width !== S || scv.height !== S;
+            if (needsAllocation) {
                 scv = document.createElement("canvas");
                 scv.width = S;
                 scv.height = S;
+            }
+            // Angle changes are the normal rotation path. Reuse the existing
+            // mask and clear/redraw it instead of allocating a canvas per frame.
+            if (light._splitStaticKeys[index] !== staticKey || needsAllocation) {
                 const sctx = scv.getContext("2d");
                 sctx.clearRect(0, 0, S, S);
                 sctx.globalCompositeOperation = "source-over";
