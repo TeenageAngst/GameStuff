@@ -101,6 +101,40 @@ module.exports = {
     if (leaked > 0) fail(`${leaked} hallway update handler(s) still running after leaving`);
     console.log('PASS: all hallway update handlers cancelled after leaving');
 
+    // Verify room-scoped cleanup after the transition, not just handler
+    // cancellation. Destroyed objects may still be returned by k.get(), so
+    // only count objects that still exist.
+    const cleanup = await page.evaluate(() => {
+      const active = (obj) => obj.exists();
+      const inHallway = (obj) => obj.tags && obj.tags.includes('room:hallway1');
+      const hallwayObjects = window.k.get('room:hallway1').filter(active);
+      const hallwayShadows = window.k.get('shadowCaster').filter(
+        (obj) => active(obj) && inHallway(obj));
+      const hallwayInteractions = window.k.get('interactable').filter(
+        (obj) => active(obj) && inHallway(obj));
+      const mainLight = window.k.get('main.environment.light')[0];
+      return {
+        hallwayObjects: hallwayObjects.length,
+        hallwayShadows: hallwayShadows.length,
+        hallwayInteractions: hallwayInteractions.length,
+        mainLightExists: !!mainLight && mainLight.exists(),
+        mainLightRegistered: !!mainLight && typeof mainLight.intensity === 'number',
+      };
+    });
+    if (cleanup.hallwayObjects !== 0) {
+      fail(`${cleanup.hallwayObjects} hallway object(s) still exist after leaving`);
+    }
+    if (cleanup.hallwayShadows !== 0) {
+      fail(`${cleanup.hallwayShadows} hallway shadow caster(s) still exist after leaving`);
+    }
+    if (cleanup.hallwayInteractions !== 0) {
+      fail(`${cleanup.hallwayInteractions} hallway interaction(s) still exist after leaving`);
+    }
+    if (!cleanup.mainLightExists || !cleanup.mainLightRegistered) {
+      fail('Destination main-room lighting is missing or unregistered');
+    }
+    console.log('PASS: hallway objects, shadows, and interactions are gone; main lighting remains');
+
     console.log('ALL ROOM CLEANUP TESTS PASSED');
   },
 };
