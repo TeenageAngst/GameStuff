@@ -87,6 +87,23 @@ export function togglePrismDeployment(state, player) {
     return deployed;
 }
 
+// The final wisp is the only event that unlocks the Heart Lamp's endings.
+// Keep this as a state operation so flare damage and other encounter code use
+// the same persistent flag and subscription path.
+export function driveOffFinalWisp(state) {
+    if (!state || typeof state.set !== "function") return false;
+    state.set("heart", "wispDrivenOff", true);
+    return true;
+}
+
+export function chooseEnding(state, choice) {
+    if (!readFlag(state, "heart", "wispDrivenOff")) return false;
+    if (choice !== "wake" && choice !== "dream") return false;
+    if (typeof state.set !== "function") return false;
+    state.set("heart", "ending", choice);
+    return true;
+}
+
 export function createGameState() {
     const objects = new Map();
     const listeners = new Set();

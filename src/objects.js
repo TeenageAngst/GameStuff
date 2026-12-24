@@ -1,7 +1,7 @@
 import { TEXTS } from './texts.js';
 import { bindResources, checkpointLamp, damagePlayer, getLampInfluence, refillAmmo } from './systems/resources.js';
 import { splitBeamAngles } from './systems/beam.js';
-import { collectPrism, getPlayerValue, togglePrismDeployment } from './state.js';
+import { chooseEnding, collectPrism, getPlayerValue, readFlag, togglePrismDeployment } from './state.js';
 
 // Object factory functions.
 //
@@ -92,6 +92,157 @@ export function createLight(k, id, pos, lighting, color, state) {
     }
 
     return light;
+}
+
+// The Heart Lamp has a special interaction: it cannot be used as an ordinary
+// toggle. Its director can still control the lamp's light through setLightOn.
+export function createHeartLamp(k, id, pos, lighting, color, state, ui) {
+    const lamp = createLight(k, id, pos, lighting, color, state);
+    lamp.directToggle = false;
+    if (!lamp.lightOn) {
+        lamp.setLightOn(true, { checkpoint: false, restore: true });
+    }
+
+    const showLocked = () => {
+        ui?.show?.(TEXTS["heart.lamp.locked"]);
+        return false;
+    };
+    const choose = (choice) => {
+        if (!chooseEnding(state, choice)) return showLocked();
+        ui?.show?.(TEXTS[`heart.ending.${choice}`]);
+        return true;
+    };
+    lamp.chooseEnding = choose;
+    lamp.interact = () => {
+        if (!readFlag(state, "heart", "wispDrivenOff")) return showLocked();
+        if (typeof ui?.showChoices === "function") {
+            ui.showChoices(
+                TEXTS["heart.lamp.choice"],
+                ["wake", "dream"],
+                choose
+            );
+        } else {
+            // Keep the factory usable with a minimal UI test double. The
+            // exposed chooseEnding callback still provides the same state API.
+            ui?.show?.(TEXTS["heart.lamp.choice"]);
+        }
+        return true;
+    };
+
+    // A choice belongs to this lamp's room. Do not leave its keyboard handler
+    // active after the room has been destroyed.
+    let cleanup;
+    if (typeof k.onUpdate === "function") {
+        cleanup = k.onUpdate(() => {
+            if (!lamp.exists()) {
+                cleanup?.cancel?.();
+                ui?.clearChoices?.();
+            }
+        });
+    }
+    return lamp;
+}
+
+function objectCenter(object) {
+    if (!object?.pos) return null;
+    const sx = typeof object.scale === "number"
+        ? Math.abs(object.scale)
+        : Math.abs(object.scale?.x ?? 1);
+    const sy = typeof object.scale === "number"
+        ? Math.abs(object.scale)
+        : Math.abs(object.scale?.y ?? 1);
+    const width = (object.width || (object.radius ? object.radius * 2 : 32)) * sx;
+    const height = (object.height || (object.radius ? object.radius * 2 : 32)) * sy;
+    const anchor = typeof object.anchor === "string" ? object.anchor : "topleft";
+    const ax = /right/.test(anchor) ? 1 : /left/.test(anchor) ? 0 : 0.5;
+    const ay = /bot/.test(anchor) ? 1 : /top/.test(anchor) ? 0 : 0.5;
+    return {
+        x: object.pos.x + (0.5 - ax) * width,
+        y: object.pos.y + (0.5 - ay) * height,
+    };
+}
+
+function beamHitsPoint(origin, target, point, radius) {
+    const angle = Number(target?.angle);
+    if (!origin || !point || !Number.isFinite(angle)) return false;
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    const rx = point.x - origin.x;
+    const ry = point.y - origin.y;
+    const along = rx * dx + ry * dy;
+    const length = Number.isFinite(Number(target.length)) ? Number(target.length) : 220;
+    if (along < -radius || along > length + radius) return false;
+    const perpendicular = Math.abs(rx * dy - ry * dx);
+    return perpendicular <= radius;
+}
+
+// Creates a latched beam receptor. A receptor stays active after being hit so
+// a single director can activate three receptors using its Aperture beam and
+// the Prism's two split beams without changing the existing beam geometry.
+export function createBeamReceptor(k, id, pos, director, state, options = {}) {
+    const room = id.split('.')[0];
+    const lamp = options.lamp || director?.lamp;
+    const inactiveColor = options.inactiveColor || [70, 60, 90];
+    const activeColor = options.activeColor || [255, 220, 120];
+    const hitRadius = options.hitRadius ?? 18;
+    const receptor = k.add([
+        k.circle(14),
+        k.pos(pos),
+        k.anchor("center"),
+        k.color(70, 60, 90),
+        k.area(),
+        k.body({ isStatic: true }),
+        "receptor",
+        id,
+        `room:${room}`,
+    ]);
+    receptor.active = Boolean(state?.get(id, "active", false));
+    receptor.color = receptor.active ? activeColor : inactiveColor;
+    receptor.setActive = (value) => {
+        const next = Boolean(value);
+        if (receptor.active === next) return next;
+        receptor.active = next;
+        receptor.color = next ? activeColor : inactiveColor;
+        if (state && typeof state.set === "function") {
+            state.set(id, "active", next);
+        }
+        if (next && typeof options.onActivate === "function") {
+            options.onActivate(receptor);
+        }
+        return next;
+    };
+
+    const update = k.onUpdate(() => {
+        if (!receptor.exists()) {
+            update.cancel();
+            return;
+        }
+        if (receptor.active) return;
+        if (lamp && (!lamp.lightOn || (typeof lamp.exists === "function" && !lamp.exists()))) return;
+
+        const targets = typeof director?.getBeamTargets === "function"
+            ? director.getBeamTargets()
+            : director?.beamTargets;
+        if (!Array.isArray(targets)) return;
+        const origin = objectCenter(lamp) || objectCenter(director?.housing) || (() => {
+            const target = targets[0];
+            if (!target || !Number.isFinite(Number(target.angle))) return null;
+            const angle = Number(target.angle);
+            const length = Number.isFinite(Number(target.length)) ? Number(target.length) : 220;
+            return {
+                x: target.x - Math.cos(angle) * length,
+                y: target.y - Math.sin(angle) * length,
+            };
+        })();
+        const point = { x: receptor.pos.x, y: receptor.pos.y };
+        for (const target of targets) {
+            if (beamHitsPoint(origin, target, point, hitRadius)) {
+                receptor.setActive(true);
+                break;
+            }
+        }
+    });
+    return receptor;
 }
 
 // Creates a wall-mounted light switch for a lamp: a small plate with a
@@ -511,6 +662,7 @@ export function createEnemy(k, id, player, opts = {}, state) {
         scale = 0.4,
         health = 1,
         repelUntil = 0,
+        onDefeated,
     } = opts;
     const room = id.split('.')[0];
     bindResources(state, { k, player });
@@ -530,6 +682,12 @@ export function createEnemy(k, id, player, opts = {}, state) {
     enemy.health = Number.isFinite(initialHealth) && initialHealth > 0 ? initialHealth : 1;
     enemy.repelUntil = Number.isFinite(initialRepelUntil) ? initialRepelUntil : 0;
     enemy.repelFrom = null;
+    let defeatNotified = false;
+    const notifyDefeated = () => {
+        if (defeatNotified) return;
+        defeatNotified = true;
+        if (typeof onDefeated === "function") onDefeated(enemy);
+    };
 
     const REPEL_SPEED = 220;
     const LAMP_PUSH_SPEED = 55;
@@ -547,6 +705,7 @@ export function createEnemy(k, id, player, opts = {}, state) {
         if (enemy.health <= 0) {
             enemy.destroy();
             update.cancel();
+            notifyDefeated();
             return;
         }
         const dt = k.dt();
@@ -655,6 +814,7 @@ export function createEnemy(k, id, player, opts = {}, state) {
         if (enemy.health <= 0) {
             enemy.destroy();
             update.cancel();
+            notifyDefeated();
         }
         return true;
     };
