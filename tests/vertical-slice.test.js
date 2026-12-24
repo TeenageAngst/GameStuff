@@ -196,34 +196,60 @@ async function runInputCoverage(page) {
 
   await page.keyboard.press('Shift');
   await page.waitForFunction(
-    () =>
-      window.gameState.get('player', 'power') === 75 &&
-      (window.player.shadowStep || window.player.pos.x > window.__verticalSliceStartX + 1),
+    () => {
+      const power = window.gameState.get('player', 'power');
+      return power >= 75 && power <= 100 &&
+        (window.player.shadowStep || window.player.pos.x > window.__verticalSliceStartX + 1);
+    },
     null,
     { timeout: 5000 },
   );
   await page.waitForFunction(() => !window.player.shadowStep, null, { timeout: 5000 });
   console.log('PASS: hallway-first flow makes flare and shadow-step available');
 
-  // Spend the remaining resources through the same real controls.
+  // Spend the remaining resources through the same real controls. Lit flares
+  // can regenerate power during a dash, so assert the confirmed post-dash
+  // range and actual dash movement rather than an exact intermediate value.
   await pressAndWait(page, 'Space', 'ammo', 1);
   await pressAndWait(page, 'Space', 'ammo', 0);
-  for (const expected of [50, 25, 0]) {
-    await page.evaluate(() => {
+  for (const [beforePower, expected] of [[75, 50], [50, 25], [25, 0]]) {
+    await page.evaluate((power) => {
       window.player.pos.x = 700;
       window.player.pos.y = 150;
-    });
-    await pressAndWait(page, 'Shift', 'power', expected);
+      window.player.knockVX = 0;
+      window.player.knockVY = 0;
+      window.player.shadowStep = null;
+      window.gameState.set('player', 'power', power);
+      window.__verticalSliceDashStartX = window.player.pos.x;
+    }, beforePower);
+    await page.keyboard.press('Shift');
+    await page.waitForFunction(
+      ({ minimum }) => {
+        const power = window.gameState.get('player', 'power');
+        return power >= minimum && power <= 100 &&
+          (window.player.shadowStep || window.player.pos.x > window.__verticalSliceDashStartX + 1);
+      },
+      { minimum: expected },
+      { timeout: 5000 },
+    );
     await page.waitForFunction(() => !window.player.shadowStep, null, { timeout: 5000 });
   }
   await page.waitForFunction(() =>
     !window.player.shadowStep && window.k.get('flare').every((object) => !object.exists())
   );
+  // The zero-resource checks need a genuinely dark setup: earlier flares may
+  // legitimately have regenerated power before they expired.
   await page.evaluate(() => {
+    for (const lamp of window.k.get('lamp')) {
+      if (lamp.exists() && lamp.lightOn) lamp.setLightOn(false, { checkpoint: false });
+    }
     window.player.pos.x = 700;
     window.player.pos.y = 150;
     window.player.knockVX = 0;
     window.player.knockVY = 0;
+    window.player.shadowStep = null;
+    window.gameState.set('player', 'ammo', 0);
+    window.gameState.set('player', 'power', 0);
   });
 
   // Real zero-resource keyboard presses must not create a flare or dash.

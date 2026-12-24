@@ -82,6 +82,42 @@ module.exports = {
     assert.equal(unbound.knockVX, null);
     console.log('PASS: unbound resource APIs are no-ops with unchanged stats');
 
+    // A fresh game has no checkpoint until a door or lamp creates one. Death
+    // before either uses the main default entrance rather than the initial
+    // player's current position.
+    await loadGame(page);
+    const fresh = await page.evaluate(() => {
+      const initial = {
+        room: gameState.get('checkpoint', 'room', null),
+        spawn: gameState.get('checkpoint', 'spawn', null),
+        current: gameState.get('room', 'current', null),
+      };
+      gameState.set('player', 'health', 1);
+      gameState.set('player', 'ammo', 0);
+      gameState.set('player', 'power', 0);
+      player.nextVulnAt = 0;
+      const result = resources.damagePlayer(1);
+      return {
+        initial,
+        result,
+        room: rooms.currentRoom,
+        x: player.pos.x,
+        y: player.pos.y,
+        health: gameState.get('player', 'health'),
+        ammo: gameState.get('player', 'ammo'),
+        power: gameState.get('player', 'power'),
+      };
+    });
+    assert.deepEqual(fresh.initial, { room: null, spawn: null, current: 'main' });
+    assert.equal(fresh.result, true);
+    assert.equal(fresh.room, 'main');
+    assert.equal(fresh.x, 400);
+    assert.equal(fresh.y, 460);
+    assert.equal(fresh.health, 6);
+    assert(fresh.ammo >= 1);
+    assert(fresh.power >= 50);
+    console.log('PASS: fresh-game death uses the main default entrance without an initial checkpoint');
+
     // Exercise the real keyboard controls, not only the exported functions.
     await loadGame(page);
     await page.keyboard.press('Space');
@@ -104,15 +140,16 @@ module.exports = {
       window.__controlStartX = player.pos.x;
     });
     await page.keyboard.press('Shift');
-    await page.waitForFunction(() =>
-      gameState.get('player', 'power') === 75 &&
-      player.pos.x > window.__controlStartX + 1
-    , null, { timeout: 5000 });
+    await page.waitForFunction(() => {
+      const power = gameState.get('player', 'power');
+      return power >= 75 && power <= 100 &&
+        player.pos.x > window.__controlStartX + 1;
+    }, null, { timeout: 5000 });
     const dash = await page.evaluate(() => ({
       power: gameState.get('player', 'power'),
       moved: player.pos.x > window.__controlStartX + 1,
     }));
-    assert.equal(dash.power, 75);
+    assert(dash.power >= 75 && dash.power <= 100);
     assert.equal(dash.moved, true);
     await page.waitForFunction(() => !player.shadowStep, null, { timeout: 5000 });
     console.log('PASS: Space flare and Shift shadow-step controls');

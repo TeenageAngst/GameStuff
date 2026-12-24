@@ -147,6 +147,8 @@ module.exports = {
     await transition(page, 'hallway1.door.west', 'main');
     assert.equal(await flag(page, 'hallway1', 'sealUnlocked'), true);
     assert.equal(await flag(page, 'hallway1', 'memorySeal'), false);
+    assert.equal(await getObjective(page), 'Collect the memory seal.');
+    console.log('PASS: unlocked uncollected seal remains the objective in main');
     await transition(page, 'main.door.east', 'hallway1');
     assert.equal(await sealExists(page, 'hallway1.seal.memory'), true);
     assert.equal(await flag(page, 'hallway1', 'memorySeal'), false);
