@@ -263,6 +263,33 @@ export function shadowStep(state, player) {
     return true;
 }
 
+function applyDamageMotion(player, source, fallbackDirection, now) {
+    if (!player?.pos) return;
+    const sourcePos = source?.pos || source;
+    let dx = 0;
+    let dy = 0;
+    if (sourcePos && Number.isFinite(sourcePos.x) && Number.isFinite(sourcePos.y)) {
+        dx = player.pos.x - sourcePos.x;
+        dy = player.pos.y - sourcePos.y;
+    } else if (player.knockVX || player.knockVY) {
+        dx = player.knockVX;
+        dy = player.knockVY;
+    }
+    if (Math.hypot(dx, dy) < 1 && fallbackDirection) {
+        dx = Number(fallbackDirection.x) || 0;
+        dy = Number(fallbackDirection.y) || 0;
+    }
+    if (Math.hypot(dx, dy) < 1) {
+        // A centered overlap still needs a deterministic knockback.
+        dx = 0;
+        dy = -1;
+    }
+    const length = Math.hypot(dx, dy) || 1;
+    player.knockVX = (dx / length) * KNOCKBACK_POWER;
+    player.knockVY = (dy / length) * KNOCKBACK_POWER;
+    player.nextVulnAt = now + DAMAGE_IFRAMES;
+}
+
 export function damagePlayer(state, amount, source, fallbackDirection) {
     if (!state) return false;
     const runtime = runtimeFor(state);
@@ -279,6 +306,8 @@ export function damagePlayer(state, amount, source, fallbackDirection) {
     const nextHealth = Math.max(0, health - damage);
     if (nextHealth <= 0 && !hasRewindRuntime(runtime)) return false;
     if (nextHealth <= 0) {
+        // Preserve the hit's motion and iframes if rewind cannot complete.
+        applyDamageMotion(player, source, fallbackDirection, now);
         const rewound = rewindPlayer(state);
         if (!rewound) {
             // A failed safe-spawn resolution must still leave a playable
@@ -293,32 +322,7 @@ export function damagePlayer(state, amount, source, fallbackDirection) {
     }
     writeStat(state, "health", nextHealth);
 
-    if (player?.pos) {
-        const sourcePos = source?.pos || source;
-        let dx = 0;
-        let dy = 0;
-        if (sourcePos && Number.isFinite(sourcePos.x) && Number.isFinite(sourcePos.y)) {
-            dx = player.pos.x - sourcePos.x;
-            dy = player.pos.y - sourcePos.y;
-        } else if (player.knockVX || player.knockVY) {
-            dx = player.knockVX;
-            dy = player.knockVY;
-        }
-        if (Math.hypot(dx, dy) < 1 && fallbackDirection) {
-            dx = Number(fallbackDirection.x) || 0;
-            dy = Number(fallbackDirection.y) || 0;
-        }
-        if (Math.hypot(dx, dy) < 1) {
-            // A centered overlap still needs a deterministic knockback.
-            dx = 0;
-            dy = -1;
-        }
-        const length = Math.hypot(dx, dy) || 1;
-        player.knockVX = (dx / length) * KNOCKBACK_POWER;
-        player.knockVY = (dy / length) * KNOCKBACK_POWER;
-        player.nextVulnAt = now + DAMAGE_IFRAMES;
-    }
-
+    applyDamageMotion(player, source, fallbackDirection, now);
     return true;
 }
 
@@ -345,18 +349,21 @@ export function rewindPlayer(state) {
     })();
 
     const restored = runtime.rooms.rewindTo(checkpoint.room, checkpoint.spawn);
-    restoreResources(state, Boolean(restored));
+    const succeeded = Boolean(restored);
+    restoreResources(state, succeeded);
 
     const player = runtime.player;
     player.frozen = false;
-    player.knockVX = 0;
-    player.knockVY = 0;
-    player.nextVulnAt = 0;
+    if (succeeded) {
+        player.knockVX = 0;
+        player.knockVY = 0;
+        player.nextVulnAt = 0;
+    }
     player.shadowStep = null;
     player.opacity = 1;
 
     const currentRoom = restored ? restored.room : runtime.rooms.currentRoom;
     if (restored?.spawn) setCheckpoint(state, restored.room, restored.spawn);
     if (typeof state.set === "function") state.set("room", "current", currentRoom);
-    return Boolean(restored);
+    return succeeded;
 }

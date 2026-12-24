@@ -545,11 +545,13 @@ export function createRooms(k, player, lighting, ui, state) {
         return safeSpawn;
     }
 
-    function resetPlayerMotion() {
+    function resetPlayerMotion(preserveDamage = false) {
         player.frozen = false;
-        player.knockVX = 0;
-        player.knockVY = 0;
-        player.nextVulnAt = 0;
+        if (!preserveDamage) {
+            player.knockVX = 0;
+            player.knockVY = 0;
+            player.nextVulnAt = 0;
+        }
         player.shadowStep = null;
         player.opacity = 1;
     }
@@ -590,7 +592,7 @@ export function createRooms(k, player, lighting, ui, state) {
             currentRoom = previousRoom;
             lighting.setDarkness(ROOMS[previousRoom].darkness);
             restoreMinimumResources();
-            resetPlayerMotion();
+            resetPlayerMotion(true);
             state?.set("room", "current", previousRoom);
             return false;
         }
