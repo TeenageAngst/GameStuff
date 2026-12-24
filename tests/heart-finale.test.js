@@ -11,7 +11,14 @@ async function loadGame(page) {
   await page.waitForFunction(() =>
     window.player && window.rooms && window.gameState && window.ui && window.resources);
   await page.click('canvas');
-  await sleep(50);
+  await page.evaluate(() => {
+    window.__heartMessages = [];
+    const originalShow = window.ui.show;
+    window.ui.show = function (message, ...args) {
+      window.__heartMessages.push(message);
+      return originalShow.call(this, message, ...args);
+    };
+  });
 }
 
 async function waitForRoom(page, target) {
@@ -124,14 +131,18 @@ async function parkPlayer(page) {
 }
 
 async function enterHeart(page, initialAmmo) {
-  // Fixture only: required memory seals and starting ammo. The optional
+  // Fixture only: required progression flags and starting ammo. The optional
   // narrative gem is present but deliberately untouched throughout every route.
+  // Player-facing mirror/stair completion is covered by finale-regression.test.js.
   const optionalGemPresent = await page.evaluate(() =>
     window.k.get('main.narrative.air').some((object) => object.exists()));
   assert.equal(optionalGemPresent, true);
   await page.evaluate((ammo) => {
     window.gameState.set('empty', 'memorySeal', true);
     window.gameState.set('hallway1', 'memorySeal', true);
+    window.gameState.set('mirror', 'receptorsAligned', true);
+    window.gameState.set('mirror', 'memorySeal', true);
+    window.gameState.set('stair', 'gauntletComplete', true);
     window.gameState.set('player', 'ammo', ammo);
   }, initialAmmo);
 
@@ -230,6 +241,16 @@ async function pressSocket(page, deployed, targets, expectedResult) {
   }, { timeout: 4000 });
 }
 
+async function ensureHeartPrism(page) {
+  await page.evaluate(() => {
+    if (!window.player.prismDeployed) window.__heartFinale.socket.interact();
+  });
+  await page.waitForFunction(() =>
+    window.player.prismDeployed === true &&
+    window.__heartFinale.director.getBeamTargets().length === 2,
+  null, { timeout: 4000 });
+}
+
 async function rotateHandleWithInput(page) {
   const before = await page.evaluate(() => {
     const { director } = window.__heartFinale;
@@ -262,27 +283,33 @@ async function rotateHandleWithInput(page) {
 
 async function alignReceptors(page) {
   await parkPlayer(page);
-  const angles = await page.evaluate(() => {
-    const { housing, receptors } = window.__heartFinale;
-    return receptors.map((receptor) => Math.atan2(
+  const centers = await page.evaluate(() => {
+    const { housing, receptors, director } = window.__heartFinale;
+    if (!director.prismDeployed || director.getBeamTargets().length !== 2) {
+      throw new Error('Heart prism must be deployed with two beams');
+    }
+    const angles = receptors.map((receptor) => Math.atan2(
       receptor.pos.y - housing.pos.y,
       receptor.pos.x - housing.pos.x
     ));
+    // The receptors are 40 degrees apart, matching the Prism's split beams.
+    return [(angles[0] + angles[1]) / 2, (angles[1] + angles[2]) / 2];
   });
-  // Fixture only: exact receptor angles are deterministic setup after the
-  // separate physical handle-input assertion. Gameplay interactions below use
-  // real controls.
-  for (let index = 0; index < angles.length; index++) {
+  // Deterministic angle setup follows the separate physical handle-input
+  // assertion; the beam/receptor updates themselves remain live gameplay.
+  for (let index = 0; index < centers.length; index++) {
     await page.evaluate((angle) => {
       window.__heartFinale.director.angle = angle;
-    }, angles[index]);
-    await page.waitForFunction((receptorIndex) =>
-      window.__heartFinale.receptors[receptorIndex].active,
-    index, { timeout: 4000 });
+    }, centers[index]);
+    const required = index === 0 ? [0, 1] : [0, 1, 2];
+    await page.waitForFunction((indices) => indices.every((receptorIndex) =>
+      window.__heartFinale.receptors[receptorIndex].active),
+    required, { timeout: 4000 });
   }
   await page.waitForFunction(() => {
     const wisp = window.k.get('heart.enemy.final').find((object) => object.exists());
-    return Boolean(wisp && wisp.health === 3);
+    return Boolean(wisp && wisp.health === 3) &&
+      window.gameState.get('heart', 'receptorsAligned', false);
   }, null, { timeout: 4000 });
   return page.evaluate(() => ({
     active: window.__heartFinale.receptors.map((receptor) => receptor.active),
@@ -330,10 +357,13 @@ async function driveOffWithSpace(page) {
     { before: 2, after: 1, exists: true },
     { before: 1, after: 0, exists: false },
   ]);
-  await page.waitForFunction((text) =>
-    window.gameState.get('heart', 'wispDrivenOff', false) &&
-    window.ui.text.text === text,
-  DRIVE_OFF_TEXT, { timeout: 4000 });
+  // Objective announcements can supersede the transient drive-off message;
+  // the persistent flag is the stable completion assertion.
+  await page.waitForFunction(() =>
+    window.gameState.get('heart', 'wispDrivenOff', false),
+  null, { timeout: 4000 });
+  assert.equal(await page.evaluate((text) =>
+    window.__heartMessages.includes(text), DRIVE_OFF_TEXT), true);
   assert.equal(await page.evaluate(() => window.gameState.get('heart', 'ending')), undefined);
 }
 
@@ -344,12 +374,12 @@ async function chooseEndingWithE(page, key, expected, epilogue) {
   await page.waitForFunction((choice) =>
     window.gameState.get('heart', 'ending') === choice,
   expected, { timeout: 4000 });
-  const snapshot = await page.evaluate(() => ({
+  const snapshot = await page.evaluate((expectedEpilogue) => ({
     ending: window.gameState.get('heart', 'ending'),
-    text: window.ui.text.text,
-  }));
+    epilogueShown: window.__heartMessages.includes(expectedEpilogue),
+  }), epilogue);
   assert.equal(snapshot.ending, expected);
-  assert.equal(snapshot.text, epilogue);
+  assert.equal(snapshot.epilogueShown, true);
 }
 
 async function verifyRecoveryOnce(page) {
@@ -390,6 +420,7 @@ async function runFinale(page, initialAmmo, key, expected, epilogue, fullControl
     console.log('PASS: handle rotation, Q cycling, and Prism socket use real controls');
   }
 
+  await ensureHeartPrism(page);
   const exposed = await alignReceptors(page);
   assert.deepEqual(exposed.active, [true, true, true]);
   assert.equal(exposed.health, 3);

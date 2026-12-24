@@ -168,13 +168,13 @@ module.exports = {
     await interact(page, 'empty.seal.memory');
     assert.equal(await flag(page, 'empty', 'memorySeal'), true);
     assert.equal(await flag(page, 'hallway1', 'memorySeal'), true);
-    const completeText = await page.evaluate(async () => {
+    const nextText = await page.evaluate(async () => {
       const { TEXTS } = await import('/src/texts.js');
-      return TEXTS['objective.complete'];
+      return TEXTS['objective.mirrorPrism'];
     });
-    assert.equal(completeText, 'Return to the main room.');
-    assert.equal(await getObjective(page), completeText);
-    console.log('PASS: hallway-first completion reaches objective.complete after empty is completed');
+    assert.equal(nextText, 'Find the Prism in the mirror room.');
+    assert.equal(await getObjective(page), nextText);
+    console.log('PASS: hallway-first completion advances the objective to Prism collection');
 
     assert.deepEqual(errors, [], `Browser errors: ${errors.join(' | ')}`);
     console.log('ALL OBJECTIVE SCENARIO TESTS PASSED');

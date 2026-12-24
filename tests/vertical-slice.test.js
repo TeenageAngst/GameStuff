@@ -137,7 +137,7 @@ async function completeHallway(page) {
 async function assertBothSeals(page) {
   assert.equal(await flag(page, 'empty', 'memorySeal'), true);
   assert.equal(await flag(page, 'hallway1', 'memorySeal'), true);
-  assert.equal(await getObjective(page), 'Return to the main room.');
+  assert.equal(await getObjective(page), 'Find the Prism in the mirror room.');
 }
 
 async function resourceState(page) {

@@ -1,5 +1,15 @@
 const { fail, sleep } = require('./harness');
 
+async function pressDoorE(page, id) {
+  await page.waitForFunction((objectId) => {
+    const door = window.k.get(objectId).find((object) => object.exists());
+    const first = window.k.get('interactable').find((object) =>
+      object.exists() && window.player.isColliding(object));
+    return door && first && first.tags.includes(objectId);
+  }, id, { timeout: 5000 });
+  await page.keyboard.press('e');
+}
+
 // Regression tests for:
 //   1. Room handlers never being cancelled (they checked `obj.destroyed`,
 //      which this kaplay build never sets — destroyed objects report
@@ -41,7 +51,7 @@ module.exports = {
       window.player.pos.x = 745;
       window.player.pos.y = 300;
     });
-    await page.keyboard.press('e');
+    await pressDoorE(page, 'main.door.east');
     await page.waitForFunction(
       () => window.rooms.currentRoom === 'hallway1' && !window.rooms.isTransitioning(),
       null, { timeout: 8000 });
@@ -91,7 +101,7 @@ module.exports = {
       window.player.pos.x = 60;
       window.player.pos.y = 150;
     });
-    await page.keyboard.press('e');
+    await pressDoorE(page, 'hallway1.door.west');
     await page.waitForFunction(
       () => window.rooms.currentRoom === 'main' && !window.rooms.isTransitioning(),
       null, { timeout: 8000 });

@@ -5,8 +5,13 @@ module.exports = {
     await page.goto('http://localhost:3000');
     await page.waitForSelector('canvas');
 
-    // Wait for assets / background to initialize
-    await sleep(2000);
+    // Background objects are created in main.js's k.onLoad callback. Wait for
+    // the actual layers instead of assuming asset initialization takes 2s.
+    await page.waitForFunction(() =>
+      window.player && window.rooms && window.k &&
+      window.k.get().some((obj) => obj.bgNebula) &&
+      window.k.get().some((obj) => obj.bgParticle),
+    null, { timeout: 10000 });
 
     // 1. The old static background sprite must be gone
     const oldSpriteGone = await page.evaluate(() => {
@@ -112,7 +117,7 @@ module.exports = {
     await page.waitForFunction(() => {
       const n = window.k.get().find(obj => obj.bgNebula);
       return n.baseX <= 0; // wrapped to the left side
-    }, { timeout: 5000 });
+    }, null, { timeout: 5000 });
     const wrapBaseX = await page.evaluate(() => {
       const n = window.k.get().find(obj => obj.bgNebula);
       return n.baseX;

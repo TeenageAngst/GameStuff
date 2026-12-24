@@ -116,12 +116,44 @@ module.exports = {
     await assertArrivalMessage(page, 'A mirror room waits ahead.');
     console.log('PASS: opened door survives reconstruction and permits transition after canOpen becomes false');
 
+    // The confirmed progression gates reject both a missing Prism and a
+    // missing mirror puzzle before any fixture flags are supplied.
+    const noPrism = await interactDoor(page, 'mirror.door.north');
+    assert.equal(noPrism.result, false);
+    assert.equal(noPrism.opened, false);
+    await page.evaluate(() => window.gameState.set('player', 'hasPrism', true));
+    const noPuzzle = await interactDoor(page, 'mirror.door.north');
+    assert.equal(noPuzzle.result, false);
+    assert.equal(noPuzzle.opened, false);
+    console.log('PASS: mirror north door rejects missing Prism and incomplete split-beam puzzle');
+
+    // This test focuses on door semantics and arrival messages. The full
+    // player-facing mirror/stair route is covered by finale-regression.test.js.
+    await page.evaluate(() => {
+      window.gameState.set('empty', 'memorySeal', true);
+      window.gameState.set('hallway1', 'memorySeal', true);
+      window.gameState.set('mirror', 'receptorsAligned', true);
+      window.gameState.set('stair', 'gauntletComplete', true);
+    });
     await openAndWait(page, 'mirror.door.north', 'stair', 'A dark stair waits ahead.');
+
+    // The Heart approach requires both the third seal and gauntlet completion.
+    const noMirrorSeal = await interactDoor(page, 'stair.door.north');
+    assert.equal(noMirrorSeal.result, false);
+    assert.equal(noMirrorSeal.opened, false);
+    await page.evaluate(() => {
+      window.gameState.set('mirror', 'memorySeal', true);
+      window.gameState.set('stair', 'gauntletComplete', false);
+    });
+    const noGauntlet = await interactDoor(page, 'stair.door.north');
+    assert.equal(noGauntlet.result, false);
+    assert.equal(noGauntlet.opened, false);
+    await page.evaluate(() => window.gameState.set('stair', 'gauntletComplete', true));
     await openAndWait(page, 'stair.door.north', 'heart', 'The Heart Lamp waits ahead.');
     const heartLamp = await page.evaluate(() =>
       window.k.get('heart.lamp.heart').some((object) => object.exists()));
     assert.equal(heartLamp, true);
-    console.log('PASS: mirror -> stair -> heart route completes with transitions false');
+    console.log('PASS: mirror -> stair -> heart route completes with all progression flags');
 
     // Exercise the remaining new return-door arrival messages as well.
     await openAndWait(page, 'heart.door.south', 'stair', 'Back up the dark stair.');

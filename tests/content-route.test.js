@@ -23,8 +23,10 @@ async function loadGame(page) {
     window.__contentRoute = {
       narrativeShows: 0,
       initialSpeed: window.player.speed,
+      messages: [],
     };
     window.ui.show = function (message, ...args) {
+      window.__contentRoute.messages.push(message);
       if (message === narrativeText) window.__contentRoute.narrativeShows++;
       return originalShow.call(this, message, ...args);
     };
@@ -78,7 +80,7 @@ async function pressE(page, id, offset) {
 
 async function pressSocket(page, id) {
   for (let attempt = 0; attempt < 32; attempt++) {
-    const selected = await page.evaluate(({ objectId, attemptIndex }) => {
+    await page.evaluate(({ objectId, attemptIndex }) => {
       const socket = window.k.get(objectId).find((object) => object.exists());
       if (!socket) throw new Error(`Missing ${objectId}`);
       const candidates = [{ x: 0, y: 0 }];
@@ -96,16 +98,29 @@ async function pressSocket(page, id) {
       window.player.nextVulnAt = Infinity;
       window.player.pos.x = socket.pos.x + offset.x;
       window.player.pos.y = socket.pos.y + offset.y;
-      const first = window.k.get('interactable').find((object) =>
-        object.exists() && window.player.isColliding(object));
-      return {
-        selected: Boolean(first && first.tags.includes(objectId)),
-        first: first?.tags || [],
-      };
     }, { objectId: id, attemptIndex: attempt });
-    if (!selected.selected) continue;
+
+    // Teleporting does not synchronously update Kaplay's collision transforms.
+    // Wait for the real interaction selection before sending E.
+    let selected = false;
+    try {
+      await page.waitForFunction((objectId) => {
+        const socket = window.k.get(objectId).find((object) => object.exists());
+        const first = window.k.get('interactable').find((object) =>
+          object.exists() && window.player.isColliding(object));
+        return socket && first && first.tags.includes(objectId);
+      }, id, { timeout: 250 });
+      selected = true;
+    } catch {}
+    if (!selected) continue;
+
+    const before = await page.evaluate(() => window.player.prismDeployed);
     await page.keyboard.press('e');
-    await sleep(35);
+    try {
+      await page.waitForFunction((previous) =>
+        window.player.prismDeployed !== previous,
+      before, { timeout: 500 });
+    } catch {}
     if (await page.evaluate(() => window.player.prismDeployed === true)) return;
   }
   throw new Error(`Could not select ${id} for a real E interaction`);
@@ -240,7 +255,39 @@ async function deployMirrorPrism(page) {
 }
 
 async function setupHeart(page) {
+  // Deterministic puzzle setup after the real Prism pickup/socket assertions:
+  // aim the deployed split beam at the two mirror receptors, collect the
+  // third seal, then cross the stair's north-door completion trigger.
+  await page.evaluate(() => {
+    const housing = window.k.get('mirror.director.main')[0];
+    const receptors = [0, 1].map((index) => window.k.get(`mirror.receptor.${index}`)[0]);
+    const angles = receptors.map((receptor) => Math.atan2(
+      receptor.pos.y - housing.pos.y,
+      receptor.pos.x - housing.pos.x
+    ));
+    housing.director.angle = (angles[0] + angles[1]) / 2;
+    window.player.nextVulnAt = Infinity;
+  });
+  await page.waitForFunction(() =>
+    window.gameState.get('mirror', 'receptorsAligned', false) &&
+    window.k.get('mirror.seal.memory').some((object) => object.exists()),
+  null, { timeout: 5000 });
+  await page.evaluate(() => window.k.get('mirror.seal.memory')[0].interact());
+  await page.waitForFunction(() =>
+    window.gameState.get('mirror', 'memorySeal', false) === true,
+  null, { timeout: 4000 });
+
   await transition(page, 'mirror.door.north', 'stair');
+  await page.evaluate(() => {
+    const door = window.k.get('stair.door.north')[0];
+    window.player.nextVulnAt = Infinity;
+    window.player.frozen = false;
+    window.player.pos.x = door.pos.x + 24;
+    window.player.pos.y = door.pos.y + 32;
+  });
+  await page.waitForFunction(() =>
+    window.gameState.get('stair', 'gauntletComplete', false),
+  null, { timeout: 5000 });
   await transition(page, 'stair.door.north', 'heart');
   await page.evaluate(() => {
     const housing = window.k.get('heart.director.heart')
@@ -408,10 +455,13 @@ async function driveOffWithSpace(page) {
     { before: 2, after: 1, exists: true },
     { before: 1, after: 0, exists: false },
   ]);
-  await page.waitForFunction((text) =>
-    window.gameState.get('heart', 'wispDrivenOff', false) &&
-    window.ui.text.text === text,
-  DRIVE_OFF_TEXT, { timeout: 4000 });
+  // The persistent encounter flag is the completion contract. Objective
+  // announcements may immediately replace the transient drive-off message.
+  await page.waitForFunction(() =>
+    window.gameState.get('heart', 'wispDrivenOff', false),
+  null, { timeout: 4000 });
+  assert.equal(await page.evaluate((text) =>
+    window.__contentRoute.messages.includes(text), DRIVE_OFF_TEXT), true);
   assert.equal(await page.evaluate(() => window.gameState.get('heart', 'ending')), undefined);
 }
 
@@ -422,12 +472,12 @@ async function chooseEnding(page, key, expected, epilogue) {
   await page.waitForFunction((choice) =>
     window.gameState.get('heart', 'ending') === choice,
   expected, { timeout: 4000 });
-  const snapshot = await page.evaluate(() => ({
+  const snapshot = await page.evaluate((expectedEpilogue) => ({
     ending: window.gameState.get('heart', 'ending'),
-    text: window.ui.text.text,
-  }));
+    epilogueShown: window.__contentRoute.messages.includes(expectedEpilogue),
+  }), epilogue);
   assert.equal(snapshot.ending, expected);
-  assert.equal(snapshot.text, epilogue);
+  assert.equal(snapshot.epilogueShown, true);
 }
 
 async function assertOptionalGemsUntouched(page) {

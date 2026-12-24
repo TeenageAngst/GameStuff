@@ -137,20 +137,20 @@ module.exports = {
     await interact(page, 'hallway1.seal.memory');
     assert.equal(await flag(page, 'hallway1', 'memorySeal'), true);
     assert.equal(await sealExists(page, 'hallway1.seal.memory'), false);
-    const completeText = await page.evaluate(async () => {
+    const nextText = await page.evaluate(async () => {
       const { TEXTS } = await import('/src/texts.js');
-      return TEXTS['objective.complete'];
+      return TEXTS['objective.mirrorPrism'];
     });
-    assert.equal(completeText, 'Return to the main room.');
-    assert.equal(await getObjective(page), completeText);
+    assert.equal(nextText, 'Find the Prism in the mirror room.');
+    assert.equal(await getObjective(page), nextText);
 
     await transition(page, 'hallway1.door.west', 'main');
     await transition(page, 'main.door.east', 'hallway1');
     assert.equal(await flag(page, 'empty', 'memorySeal'), true);
     assert.equal(await flag(page, 'hallway1', 'memorySeal'), true);
     assert.equal(await sealExists(page, 'hallway1.seal.memory'), false);
-    assert.equal(await getObjective(page), completeText);
-    console.log('PASS: both seals persist and objective.complete is returned');
+    assert.equal(await getObjective(page), nextText);
+    console.log('PASS: both seals persist and the objective advances to Prism collection');
 
     assert.deepEqual(errors, [], `Browser errors: ${errors.join(' | ')}`);
     console.log('ALL OBJECTIVE AND MEMORY-SEAL TESTS PASSED');
