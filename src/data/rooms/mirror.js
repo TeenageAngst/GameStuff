@@ -30,7 +30,8 @@ export const mirrorRoom = {
             lamp,
             lighting,
             player,
-            state
+            state,
+            { prism: true }
         ));
 
         const southDoor = createDoor(

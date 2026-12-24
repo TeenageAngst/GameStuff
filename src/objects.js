@@ -208,6 +208,7 @@ export function createPrismSocket(ctx, director) {
         : director?.housing || director;
     const controller = director?.director || housing?.director || director;
     if (!k || typeof k.add !== "function" || !controller) return null;
+    if (controller.prismEnabled === false) return null;
     const existingSocket = controller.socket || housing?.socket;
     if (existingSocket && (typeof existingSocket.exists !== "function" || existingSocket.exists())) {
         return existingSocket;
@@ -270,7 +271,8 @@ export function createPrismSocket(ctx, director) {
 // `lamp` is the light object returned by createLight. The housing is
 // centered on the lamp's rendered center (mirroring lightCenter in
 // lighting.js), not on its top-left pos.
-export function createLightDirector(k, id, lamp, lighting, player, state) {
+export function createLightDirector(k, id, lamp, lighting, player, state, options = {}) {
+    const prismEnabled = options === true || options?.prism === true || options?.prismEnabled === true;
     const room = id.split('.')[0];
     const R_IN = 26;         // inner radius of the ring
     const R_OUT = 34;        // outer radius of the ring
@@ -347,6 +349,7 @@ export function createLightDirector(k, id, lamp, lighting, player, state) {
         // Solid: the player cannot walk through the housing.
         k.body({ isStatic: true }),
         "interactable",
+        "shadowCaster",
         id,
         `room:${room}`,
         { interact: () => {} },
@@ -397,6 +400,9 @@ export function createLightDirector(k, id, lamp, lighting, player, state) {
         lamp,
         player,
         state,
+        prismEnabled,
+        aperture: APERTURE,
+        splitAperture: APERTURE / 2,
         socketOffset: [0, R_OUT + 18],
         get angle() {
             return angle;
@@ -409,7 +415,7 @@ export function createLightDirector(k, id, lamp, lighting, player, state) {
             place();
         },
         get prismDeployed() {
-            return Boolean(getPlayerValue(state, player, "prismDeployed", false));
+            return director.prismEnabled && Boolean(getPlayerValue(state, player, "prismDeployed", false));
         },
         get beamAngles() {
             return director.prismDeployed ? splitBeamAngles(angle) : [angle];
@@ -450,13 +456,13 @@ export function createLightDirector(k, id, lamp, lighting, player, state) {
         });
     }
 
-    const socket = createPrismSocket({
+    const socket = prismEnabled ? createPrismSocket({
         k,
         id: `${id}.prismSocket`,
         pos: [cx, cy + R_OUT + 18],
         player,
         state,
-    }, director);
+    }, director) : null;
     director.socket = socket;
     housing.socket = socket;
     handle.socket = socket;

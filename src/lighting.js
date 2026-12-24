@@ -121,38 +121,6 @@ export function createLighting(k) {
         return Array.isArray(targets) ? targets : [];
     }
 
-    function drawBeamTargets(light, offsetX, offsetY) {
-        const targets = beamTargets(light);
-        if (targets.length === 0 || light.intensity <= 0) return;
-        const { x, y } = lightCenter(light);
-        const sx = x - offsetX;
-        const sy = y - offsetY;
-        const [cr, cg, cb] = lightColor(light);
-        gctx.globalCompositeOperation = "lighter";
-        gctx.lineCap = "round";
-        for (const target of targets) {
-            const angle = typeof target === "number" ? target : target?.angle;
-            if (!Number.isFinite(angle)) continue;
-            const length = typeof target === "object" && Number.isFinite(target.length)
-                ? target.length
-                : LIGHT_RADIUS;
-            const ex = typeof target === "object" && Number.isFinite(target.x)
-                ? target.x - offsetX
-                : sx + Math.cos(angle) * length;
-            const ey = typeof target === "object" && Number.isFinite(target.y)
-                ? target.y - offsetY
-                : sy + Math.sin(angle) * length;
-            for (const [width, alpha] of [[18, 0.16], [4, 0.55]]) {
-                gctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${alpha * light.intensity})`;
-                gctx.lineWidth = width;
-                gctx.beginPath();
-                gctx.moveTo(sx, sy);
-                gctx.lineTo(ex, ey);
-                gctx.stroke();
-            }
-        }
-    }
-
     // --- Shadow casting -------------------------------------------------
     //
     // For each light we compute a "shadow polygon" for every shadow-casting
@@ -310,6 +278,142 @@ export function createLighting(k) {
     // DARKNESS constant; rooms can override it via setDarkness().
     let darkness = DARKNESS;
 
+    // Render a deployed prism as two independent illumination masks. Each
+    // pass starts with a radial light, removes the solid annular wedge for
+    // that beam, and then applies the other casters. The two masks are
+    // composited into the same overlay/glow canvases; no second light is
+    // registered. Single-aperture directors keep the original path below.
+    function renderSplitBeamLight(light, offsetX, offsetY, staticCasters, staticSig) {
+        const director = light.beamDirector;
+        if (!director || !director.housing || !Array.isArray(director.beamAngles)) return false;
+        const angles = director.beamAngles;
+        const housing = director.housing;
+        if (angles.length !== 2 ||
+            (typeof housing.exists === "function" && !housing.exists()) ||
+            !housing.annularSector) return false;
+
+        const { x: lx, y: ly } = lightCenter(light);
+        const slx = lx - offsetX;
+        const sly = ly - offsetY;
+        const wx = slx + offsetX;
+        const wy = sly + offsetY;
+        const sector = housing.annularSector;
+        const baseAperture = Number.isFinite(director.aperture)
+            ? director.aperture
+            : 2 * Math.PI / 9;
+        const aperture = Number.isFinite(director.splitAperture)
+            ? director.splitAperture
+            : baseAperture / 2;
+        const otherStatic = staticCasters.filter((caster) => caster !== housing);
+        const dynamicCasters = [...shadowCasters].filter((caster) =>
+            caster !== housing && caster.exists() && !caster._shadowStatic
+        );
+        const toScreen = (p) => ({ x: p.x - offsetX, y: p.y - offsetY });
+        const toLocal = (p) => ({
+            x: p.x - wx + STATIC_R,
+            y: p.y - wy + STATIC_R,
+        });
+
+        let composite = light._splitCompositeCanvas;
+        if (!composite || composite.width !== W || composite.height !== H) {
+            composite = document.createElement("canvas");
+            composite.width = W;
+            composite.height = H;
+            light._splitCompositeCanvas = composite;
+        }
+        const cctx = composite.getContext("2d");
+        cctx.clearRect(0, 0, W, H);
+        cctx.globalAlpha = 1;
+        cctx.filter = "none";
+        cctx.globalCompositeOperation = "source-over";
+
+        if (!light._splitStaticCanvases) {
+            light._splitStaticCanvases = [null, null];
+            light._splitStaticKeys = [null, null];
+        }
+
+        for (let index = 0; index < angles.length; index++) {
+            const angle = angles[index];
+            if (!Number.isFinite(angle)) continue;
+            const staticKey = staticSig + "|" + angle.toFixed(6) + "|" +
+                wx.toFixed(1) + "," + wy.toFixed(1) + "|" +
+                housing.pos.x + "," + housing.pos.y;
+            let scv = light._splitStaticCanvases[index];
+            if (light._splitStaticKeys[index] !== staticKey ||
+                !scv || scv.width !== STATIC_R * 2) {
+                const S = STATIC_R * 2;
+                scv = document.createElement("canvas");
+                scv.width = S;
+                scv.height = S;
+                const sctx = scv.getContext("2d");
+                sctx.clearRect(0, 0, S, S);
+                sctx.globalCompositeOperation = "source-over";
+                sctx.globalAlpha = 1;
+                sctx.filter = `blur(${SHADOW_SOFT}px)`;
+                for (const caster of otherStatic) {
+                    eraseShadow(sctx, wx, wy, caster, toLocal, 1);
+                }
+                // The virtual sector's solid arc is the complement of this
+                // beam's aperture. Its shadow wedge therefore leaves only
+                // the independently illuminated beam, rather than the old
+                // single-aperture wedge.
+                const beamSector = {
+                    ...sector,
+                    a0: angle + aperture / 2,
+                    a1: angle + Math.PI * 2 - aperture / 2,
+                };
+                eraseShadow(sctx, wx, wy, { annularSector: beamSector }, toLocal, 1);
+                sctx.filter = "none";
+                light._splitStaticCanvases[index] = scv;
+                light._splitStaticKeys[index] = staticKey;
+            }
+
+            // Compose one beam's radial illumination minus its shadows.
+            tctx.clearRect(0, 0, W, H);
+            tctx.globalCompositeOperation = "source-over";
+            tctx.globalAlpha = 1;
+            tctx.filter = "none";
+            const grad = tctx.createRadialGradient(slx, sly, 0, slx, sly, LIGHT_RADIUS);
+            grad.addColorStop(0, `rgba(0, 0, 0, ${light.intensity})`);
+            grad.addColorStop(0.6, `rgba(0, 0, 0, ${light.intensity * 0.55})`);
+            grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+            tctx.fillStyle = grad;
+            tctx.beginPath();
+            tctx.arc(slx, sly, LIGHT_RADIUS, 0, Math.PI * 2);
+            tctx.fill();
+
+            tctx.globalCompositeOperation = "destination-out";
+            tctx.globalAlpha = light.intensity;
+            tctx.drawImage(scv, slx - STATIC_R, sly - STATIC_R);
+            tctx.globalAlpha = 1;
+            tctx.filter = `blur(${SHADOW_SOFT}px)`;
+            for (const caster of dynamicCasters) {
+                eraseShadow(tctx, wx, wy, caster, toScreen, light.intensity);
+            }
+            tctx.filter = "none";
+            cctx.globalCompositeOperation = "source-over";
+            cctx.drawImage(temp, 0, 0);
+        }
+
+        // Carve the combined two-beam mask out of ambient darkness, then use
+        // that same mask for the colored glow. This is illumination, not an
+        // additive decorative stroke over a still-radial light pool.
+        octx.globalCompositeOperation = "destination-out";
+        octx.drawImage(composite, 0, 0);
+        const [cr, cg, cb] = lightColor(light);
+        cctx.globalAlpha = 1;
+        cctx.globalCompositeOperation = "destination-in";
+        cctx.fillStyle = `rgba(0, 0, 0, ${GLOW_STRENGTH})`;
+        cctx.fillRect(0, 0, W, H);
+        cctx.globalCompositeOperation = "source-in";
+        cctx.fillStyle = `rgb(${cr}, ${cg}, ${cb})`;
+        cctx.fillRect(0, 0, W, H);
+        gctx.globalCompositeOperation = "lighter";
+        gctx.globalAlpha = 1;
+        gctx.drawImage(composite, 0, 0);
+        return true;
+    }
+
     const updateController = k.onUpdate(() => {
         if (destroyed) return;
 
@@ -390,6 +494,9 @@ export function createLighting(k) {
         //    ambient darkness — it can never be darker than the background.
         for (const light of lights) {
             if (light.intensity <= 0) continue;
+            if (renderSplitBeamLight(light, offsetX, offsetY, staticCasters, staticSig)) {
+                continue;
+            }
             const { x: lx, y: ly } = lightCenter(light);
             const slx = lx - offsetX;
             const sly = ly - offsetY;
@@ -475,7 +582,6 @@ export function createLighting(k) {
             tctx.fillRect(0, 0, W, H);
             gctx.globalCompositeOperation = "lighter";
             gctx.drawImage(temp, 0, 0);
-            drawBeamTargets(light, offsetX, offsetY);
         }
 
         // 5. Draw a small bright core above the darkness for each active light
@@ -510,6 +616,9 @@ export function createLighting(k) {
             lights.delete(light);
             light._staticCanvas = null;
             light._staticKey = null;
+            light._splitCompositeCanvas = null;
+            light._splitStaticCanvases = null;
+            light._splitStaticKeys = null;
         },
         getBeamTargets(light) {
             return beamTargets(light);
