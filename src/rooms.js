@@ -1,5 +1,6 @@
 import { createNarrative, createLight, createStat, createLightDirector, createLightSwitch, createEnemy, createGem } from './objects.js';
 import { TEXTS } from './texts.js';
+import { bindResources, getCheckpoint, setCheckpoint } from './systems/resources.js';
 
 // Room manager: builds rooms from a data-driven registry, with fade transitions.
 //
@@ -218,7 +219,7 @@ const ROOMS = {
                     yAmp: 55,
                     speed: def.speed,
                     phase: def.phase,
-                })
+                }, state)
             );
             objects.push(...enemies);
 
@@ -340,18 +341,32 @@ export function createRooms(k, player, lighting, ui, state) {
         }
     }
 
+    function destroyObject(obj) {
+        if (!obj) return;
+        // Unregister light sources and shadow casters before destroying so
+        // the lighting system never iterates over a destroyed object.
+        if (obj.lightOn !== undefined) lighting.unregister(obj);
+        if (obj.tags && obj.tags.includes("shadowCaster")) {
+            lighting.unregisterShadowCaster(obj);
+        }
+        if (typeof obj.destroy === "function") obj.destroy();
+    }
+
     function destroyRoom() {
-        for (const obj of roomObjects) {
-            // Unregister light sources before destroying so the lighting
-            // system never iterates over a destroyed object.
-            if (obj.lightOn !== undefined) {
-                lighting.unregister(obj);
-            }
-            // Unregister shadow casters for the same reason.
-            if (obj.tags && obj.tags.includes("shadowCaster")) {
-                lighting.unregisterShadowCaster(obj);
-            }
-            obj.destroy();
+        const roomObjectSet = new Set(roomObjects);
+        for (const obj of roomObjects) destroyObject(obj);
+
+        // Flares and future projectiles are transient even though they are
+        // created outside the room builder. Include any stray enemies too;
+        // their update handlers cancel on the next frame after destruction.
+        const transient = new Set([
+            ...k.get("transient"),
+            ...k.get("projectile"),
+            ...k.get("enemy"),
+        ]);
+        for (const obj of transient) {
+            const active = typeof obj.exists === "function" ? obj.exists() : true;
+            if (!roomObjectSet.has(obj) && active) destroyObject(obj);
         }
         roomObjects = [];
     }
@@ -392,6 +407,47 @@ export function createRooms(k, player, lighting, ui, state) {
         player.pos.y = y;
     }
 
+    function getDefaultSpawn(roomId) {
+        const room = ROOMS[roomId] || ROOMS[ROOM_IDS.MAIN];
+        return room.playerPos(W, H);
+    }
+
+    function placePlayerAt(roomId, spawn) {
+        const room = ROOMS[roomId];
+        const roomW = room.width || W;
+        const roomH = room.height || H;
+        player.pos.x = Math.max(16, Math.min(roomW - 16, spawn.x));
+        player.pos.y = Math.max(16, Math.min(roomH - 16, spawn.y));
+    }
+
+    // Rewind is deliberately synchronous: the next frame sees only the
+    // checkpoint room and freshly built transient enemies/projectiles.
+    function rewindTo(roomId, spawn) {
+        const target = ROOMS[roomId] ? roomId : ROOM_IDS.MAIN;
+        transitioning = false;
+        targetRoom = null;
+        pendingMessage = null;
+        fadeTarget = 0;
+        fade.opacity = 0;
+
+        destroyRoom();
+        currentRoom = target;
+        buildRoom(target);
+        lighting.setDarkness(ROOMS[target].darkness);
+        if (spawn && Number.isFinite(spawn.x) && Number.isFinite(spawn.y)) {
+            placePlayerAt(target, spawn);
+        } else {
+            placePlayer(target);
+        }
+        player.frozen = false;
+        player.knockVX = 0;
+        player.knockVY = 0;
+        player.nextVulnAt = 0;
+        player.shadowStep = null;
+        player.opacity = 1;
+        state?.set("room", "current", target);
+    }
+
     function transitionTo(target, arrivalMessage) {
         if (transitioning) return;
         transitioning = true;
@@ -415,6 +471,10 @@ export function createRooms(k, player, lighting, ui, state) {
                     lighting.setDarkness(ROOMS[targetRoom].darkness);
                     currentRoom = targetRoom;
                     placePlayer(targetRoom, sourceRoom);
+                    setCheckpoint(state, targetRoom, {
+                        x: player.pos.x,
+                        y: player.pos.y,
+                    });
                     fadeTarget = 0;
                 }
             } else {
@@ -449,7 +509,7 @@ export function createRooms(k, player, lighting, ui, state) {
     currentRoom = ROOM_IDS.MAIN;
     lighting.setDarkness(ROOMS[ROOM_IDS.MAIN].darkness);
 
-    return {
+    const rooms = {
         get currentRoom() {
             return currentRoom;
         },
@@ -458,5 +518,12 @@ export function createRooms(k, player, lighting, ui, state) {
             return [room.width || W, room.height || H];
         },
         isTransitioning: () => transitioning,
+        getDefaultSpawn,
+        rewindTo,
     };
+    bindResources(state, { k, player, lighting, rooms });
+    if (!getCheckpoint(state)) {
+        setCheckpoint(state, currentRoom, { x: player.pos.x, y: player.pos.y });
+    }
+    return rooms;
 }

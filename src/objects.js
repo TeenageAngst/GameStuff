@@ -1,4 +1,5 @@
 import { TEXTS } from './texts.js';
+import { bindResources, checkpointLamp, damagePlayer } from './systems/resources.js';
 
 // Object factory functions.
 //
@@ -74,9 +75,10 @@ export function createLight(k, id, pos, lighting, color, state) {
     }
     const light = k.add(components);
     // Keep direct interaction and wall-switch writes on one persistence path.
-    light.setLightOn = (value) => {
+    light.setLightOn = (value, options = {}) => {
         light.lightOn = value;
         state?.set(id, "lightOn", value);
+        if (value && options.checkpoint !== false) checkpointLamp(state, light);
     };
 
     if (lighting) {
@@ -95,9 +97,9 @@ export function createLightSwitch(k, id, pos, lamp, state) {
     const room = id.split('.')[0];
     const savedNubOn = state?.get(id, "nubOn", lamp.lightOn);
     const initialNubOn = savedNubOn ?? lamp.lightOn ?? false;
-    const setLampLightOn = (value) => {
+    const setLampLightOn = (value, checkpoint = true) => {
         if (typeof lamp.setLightOn === "function") {
-            lamp.setLightOn(value);
+            lamp.setLightOn(value, { checkpoint });
             return;
         }
         lamp.lightOn = value;
@@ -105,8 +107,11 @@ export function createLightSwitch(k, id, pos, lamp, state) {
         // helper; retain persistence when the compound ID is available.
         const lampId = lamp.tags?.find((tag) => tag.includes(".") && !tag.startsWith("room:"));
         if (lampId) state?.set(lampId, "lightOn", value);
+        if (checkpoint && value) checkpointLamp(state, lamp);
     };
-    setLampLightOn(initialNubOn);
+    // Restoring a saved switch during room construction is not a new lamp
+    // activation and must not overwrite the room-entry checkpoint.
+    setLampLightOn(initialNubOn, false);
 
     const plate = k.add([
         k.rect(16, 24),
@@ -303,7 +308,7 @@ export function createLightDirector(k, id, lamp, lighting, player, state) {
 //
 // `opts`: x, y (patrol center), xRange (horizontal half-extent),
 // yAmp (vertical bob amplitude), speed (rad/s), phase, scale.
-export function createEnemy(k, id, player, opts = {}) {
+export function createEnemy(k, id, player, opts = {}, state) {
     const {
         x = 400,
         y = 150,
@@ -314,6 +319,7 @@ export function createEnemy(k, id, player, opts = {}) {
         scale = 0.4,
     } = opts;
     const room = id.split('.')[0];
+    bindResources(state, { k, player });
     const enemy = k.add([
         k.sprite("wisp.png"),
         k.scale(scale),
@@ -335,24 +341,31 @@ export function createEnemy(k, id, player, opts = {}) {
         t += k.dt() * speed;
         enemy.pos.x = x + Math.sin(t) * xRange;
         enemy.pos.y = y + Math.sin(t * 1.6 + phase) * yAmp;
-        // Knockback on touch, with an invulnerability window so one
-        // touch doesn't chain-stun the player.
+        // Wisp contact spends one health pip and uses the shared damage
+        // rules for knockback and the 1.2-second invulnerability window.
         if (player && player.exists() && enemy.isColliding(player)) {
-            const now = k.time();
-            if (now >= (player.nextVulnAt || 0)) {
-                let dx = player.pos.x - enemy.pos.x;
-                let dy = player.pos.y - enemy.pos.y;
-                // Degenerate case: dead-center overlap gives no direction;
-                // fall back to shoving along the enemy's patrol direction.
-                if (Math.hypot(dx, dy) < 1) {
-                    dx = Math.cos(t) >= 0 ? 1 : -1;
-                    dy = -0.3;
+            if (state) {
+                damagePlayer(state, 1, enemy, {
+                    x: Math.cos(t) >= 0 ? 1 : -1,
+                    y: -0.3,
+                });
+            } else {
+                // Standalone factory callers do not have a GameState. Keep
+                // their original knockback-only behavior as a fallback.
+                const now = k.time();
+                if (now >= (player.nextVulnAt || 0)) {
+                    let dx = player.pos.x - enemy.pos.x;
+                    let dy = player.pos.y - enemy.pos.y;
+                    if (Math.hypot(dx, dy) < 1) {
+                        dx = Math.cos(t) >= 0 ? 1 : -1;
+                        dy = -0.3;
+                    }
+                    const len = Math.hypot(dx, dy);
+                    const POWER = 380;
+                    player.knockVX = (dx / len) * POWER;
+                    player.knockVY = (dy / len) * POWER;
+                    player.nextVulnAt = now + 1.2;
                 }
-                const len = Math.hypot(dx, dy);
-                const POWER = 380;
-                player.knockVX = (dx / len) * POWER;
-                player.knockVY = (dy / len) * POWER;
-                player.nextVulnAt = now + 1.2;
             }
         }
     });

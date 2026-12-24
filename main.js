@@ -8,6 +8,7 @@ import { createRooms, ROOM_IDS } from './src/rooms.js';
 import { createGameState } from './src/state.js';
 import { createHud } from './src/hud.js';
 import { TEXTS } from './src/texts.js';
+import { damagePlayer, rewindPlayer, shadowStep, useFlare } from './src/systems/resources.js';
 
 const k = kaplay({
     background: [0, 0, 0],
@@ -94,7 +95,7 @@ k.loadSprite("gem-red", makeGemStrip([230, 40, 40], GEM_FRAMES), { sliceX: GEM_F
 k.onLoad(() => {
     const ui = createUI(k);
     window.ui = ui;
-    const player = createPlayer(k);
+    const player = createPlayer(k, gameState);
     window.player = player;
     setupInteraction(k, player);
 
@@ -119,4 +120,10 @@ k.onLoad(() => {
     // handles door transitions.
     const rooms = createRooms(k, player, lighting, ui, gameState);
     window.rooms = rooms;
+    window.resources = {
+        useFlare: () => useFlare(gameState),
+        shadowStep: () => shadowStep(gameState, player),
+        damagePlayer: (amount, source) => damagePlayer(gameState, amount, source),
+        rewindPlayer: () => rewindPlayer(gameState),
+    };
 });

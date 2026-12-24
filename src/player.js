@@ -1,4 +1,6 @@
-export function createPlayer(k) {
+import { bindResources, shadowStep, useFlare } from "./systems/resources.js";
+
+export function createPlayer(k, state) {
     const player = k.add([
         k.sprite("player-down.png"),
         k.anchor("center"),
@@ -15,9 +17,19 @@ export function createPlayer(k) {
         }
     ]);
 
+    bindResources(state, { k, player });
+
     player.onCollide("interactable", () => {
         console.log("Collision detected with interactable!");
     });
+
+    k.onKeyPress("space", () => {
+        if (state) useFlare(state);
+    });
+    k.onKeyPress("shift", () => {
+        if (state) shadowStep(state, player);
+    });
+    // Q is intentionally a no-op until Prism and tool cycling are added.
 
     // Keep the player inside the current room's bounds.
     function clampToRoom() {
@@ -55,6 +67,16 @@ export function createPlayer(k) {
         // Frozen during room transitions (set by the room manager).
         if (player.frozen) return;
 
+        const dt = k.dt();
+        if (player.shadowStep) {
+            const dash = player.shadowStep;
+            player.move(dash.x * dash.speed, dash.y * dash.speed);
+            dash.remaining -= dt;
+            if (dash.remaining <= 0) player.shadowStep = null;
+            clampToRoom();
+            return;
+        }
+
         let dx = 0;
         let dy = 0;
 
@@ -65,6 +87,7 @@ export function createPlayer(k) {
 
         if (dx !== 0 || dy !== 0) {
             const length = Math.sqrt(dx * dx + dy * dy);
+            player.lastMoveDirection = { x: dx / length, y: dy / length };
             player.move((dx / length) * player.speed, (dy / length) * player.speed);
             // Face the dominant movement axis; keeps last facing when idle.
             if (Math.abs(dx) >= Math.abs(dy)) {
