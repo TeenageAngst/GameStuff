@@ -1,6 +1,7 @@
 import { createNarrative, createLight, createStat, createLightDirector, createLightSwitch, createEnemy, createGem } from './objects.js';
 import { TEXTS } from './texts.js';
 import { bindResources, getCheckpoint, setCheckpoint } from './systems/resources.js';
+import { getObjective } from './systems/objective.js';
 
 // Room manager: builds rooms from a data-driven registry, with fade transitions.
 //
@@ -314,6 +315,123 @@ export function createRooms(k, player, lighting, ui, state) {
     let fadeTarget = 0;
     let pendingMessage = null;
     let roomObjects = [];
+    let lastObjective = null;
+    let objectiveReady = false;
+
+    function hasMemorySeal(roomId) {
+        return Boolean(state?.get(roomId, "memorySeal", false));
+    }
+
+    function isSealUnlocked(roomId) {
+        return Boolean(state?.get(roomId, "sealUnlocked", false));
+    }
+
+    function findRoomObject(tag) {
+        return roomObjects.find((obj) =>
+            obj && objectActive(obj) && obj.tags?.includes(tag)
+        );
+    }
+
+    function createMemorySeal(roomId) {
+        const id = `${roomId}.seal.memory`;
+        const pos = roomId === ROOM_IDS.EMPTY ? [W / 2, H * 0.65] : [244, 150];
+        return k.add([
+            k.circle(14),
+            k.pos(pos),
+            k.anchor("center"),
+            k.color(255, 215, 0),
+            k.area(),
+            k.body({ isStatic: true }),
+            k.z(2),
+            "interactable",
+            id,
+            `room:${roomId}`,
+            {
+                memorySealRoom: roomId,
+                interact: () => collectMemorySeal(roomId),
+            },
+        ]);
+    }
+
+    function addMemorySeal(roomId, collection = roomObjects) {
+        if (!state || hasMemorySeal(roomId) || !isSealUnlocked(roomId)) return null;
+        const existing = collection.find((obj) =>
+            obj?.memorySealRoom === roomId && objectActive(obj)
+        );
+        if (existing) return existing;
+        const seal = createMemorySeal(roomId);
+        collection.push(seal);
+        return seal;
+    }
+
+    function refreshObjective(announce = false) {
+        const objective = getObjective(state);
+        const changed = objective !== lastObjective;
+        if (changed) {
+            lastObjective = objective;
+            ui?.setObjective?.(objective);
+        }
+        if (announce) ui?.showObjective?.(objective);
+        return changed;
+    }
+
+    function collectMemorySeal(roomId) {
+        if (!state || hasMemorySeal(roomId) || !isSealUnlocked(roomId)) return false;
+        state.set(roomId, "memorySeal", true);
+        const seal = roomObjects.find((obj) =>
+            obj?.memorySealRoom === roomId && objectActive(obj)
+        );
+        if (seal) {
+            roomObjects = roomObjects.filter((obj) => obj !== seal);
+            destroyObject(seal);
+        }
+        refreshObjective(true);
+        return true;
+    }
+
+    function unlockMemorySeal(roomId) {
+        if (!state || hasMemorySeal(roomId)) return;
+        if (!isSealUnlocked(roomId)) {
+            state.set(roomId, "sealUnlocked", true);
+        }
+        if (currentRoom === roomId) addMemorySeal(roomId);
+        refreshObjective(true);
+    }
+
+    function playerAtDoor(door) {
+        if (!player?.pos) return false;
+        if (typeof player.isColliding === "function" && player.isColliding(door)) {
+            return true;
+        }
+        const playerBox = objectBounds(player);
+        const doorBox = objectBounds(door);
+        return Boolean(playerBox && doorBox && boundsOverlap(playerBox, doorBox));
+    }
+
+    function updateMemorySealConditions() {
+        if (transitioning || !state || !currentRoom || hasMemorySeal(currentRoom)) return;
+        const roomId = currentRoom;
+        if (isSealUnlocked(roomId)) {
+            addMemorySeal(roomId);
+            return;
+        }
+
+        if (roomId === ROOM_IDS.EMPTY) {
+            const redLamp = findRoomObject("empty.light.red");
+            const director = findRoomObject("empty.director.main");
+            // The director factory starts at 0 radians. Once either condition
+            // pair is met, sealUnlocked keeps the reward available afterwards.
+            const savedAngle = Number(state.get("empty.director.main", "angle", 0));
+            const initialAngle = Number(state.get("empty.director.main", "initialAngle", 0)) || 0;
+            const housingAngle = Number(director?.angle || 0) * Math.PI / 180;
+            const rotated = (Number.isFinite(savedAngle) && Math.abs(savedAngle - initialAngle) > 0.0001) ||
+                Math.abs(housingAngle - initialAngle) > 0.0001;
+            if (redLamp?.lightOn && rotated) unlockMemorySeal(roomId);
+        } else if (roomId === ROOM_IDS.HALLWAY1) {
+            const westDoor = findRoomObject("hallway1.door.west");
+            if (westDoor && playerAtDoor(westDoor)) unlockMemorySeal(roomId);
+        }
+    }
 
     // Full-screen fade overlay, above all game objects.
     const fade = k.add([
@@ -377,6 +495,7 @@ export function createRooms(k, player, lighting, ui, state) {
         const room = ROOMS[roomId];
         const ctx = { W, H, player, lighting, ui, createDoor, state };
         const objects = room.build(k, ctx);
+        addMemorySeal(roomId, objects);
         roomObjects.push(...objects);
         // Register objects tagged "shadowCaster" so they block light and
         // cast shadows. Light sources are never tagged (they emit, not
@@ -612,6 +731,7 @@ export function createRooms(k, player, lighting, ui, state) {
 
     function transitionTo(target, arrivalMessage) {
         if (transitioning) return;
+        updateMemorySealConditions();
         transitioning = true;
         targetRoom = target;
         pendingMessage = arrivalMessage;
@@ -632,6 +752,7 @@ export function createRooms(k, player, lighting, ui, state) {
                     buildRoom(targetRoom);
                     lighting.setDarkness(ROOMS[targetRoom].darkness);
                     currentRoom = targetRoom;
+                    state?.set("room", "current", targetRoom);
                     placePlayer(targetRoom, sourceRoom);
                     const safeArrival = placePlayerAt(targetRoom, {
                         x: player.pos.x,
@@ -646,6 +767,7 @@ export function createRooms(k, player, lighting, ui, state) {
                 if (fade.opacity <= 0) {
                     transitioning = false;
                     player.frozen = false;
+                    refreshObjective(true);
                     if (pendingMessage) {
                         ui.show(pendingMessage);
                         pendingMessage = null;
@@ -653,6 +775,12 @@ export function createRooms(k, player, lighting, ui, state) {
                 }
             }
         } else {
+            updateMemorySealConditions();
+            const objectiveChanged = refreshObjective(false);
+            if (objectiveChanged && objectiveReady) {
+                ui?.showObjective?.(lastObjective);
+            }
+
             // Camera follows player, clamped to room boundaries.
             const room = ROOMS[currentRoom];
             const roomW = room.width || W;
@@ -693,5 +821,7 @@ export function createRooms(k, player, lighting, ui, state) {
         });
         if (initialSpawn) setCheckpoint(state, currentRoom, initialSpawn);
     }
+    refreshObjective(false);
+    objectiveReady = true;
     return rooms;
 }

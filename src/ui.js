@@ -52,12 +52,28 @@ export function createUI(k) {
         k.opacity(0),
     ]);
 
+    // Keep the current objective visible independently of transient narrative
+    // messages. `fixed` keeps it on screen while the camera follows the player.
+    const objectiveText = k.add([
+        k.text("", { size: 20, width: 760, align: "left", fixed: true }),
+        k.pos(16, 16),
+        k.color(255, 230, 150),
+        k.z(90),
+    ]);
+    let currentObjective = "";
+
     let currentMessageId = 0;
 
-    return {
+    const api = {
         // Exposed for testability (tests observe opacity/text state).
         msgBox,
         text,
+        objectiveText,
+        get objective() { return currentObjective; },
+        setObjective: (message) => {
+            currentObjective = message || "";
+            objectiveText.text = currentObjective;
+        },
         show: (message) => {
             currentMessageId++;
             const id = currentMessageId;
@@ -87,4 +103,11 @@ export function createUI(k) {
             });
         }
     };
+
+    api.showObjective = (message) => {
+        api.setObjective(message);
+        api.show(message);
+    };
+
+    return api;
 }

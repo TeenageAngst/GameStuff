@@ -14,4 +14,11 @@ export const TEXTS = {
     "main.door.east": "A long, narrow hallway stretches before you, lit by a sequence of colorful lamps.",
     "empty.door.north": "Back where you started.",
     "hallway1.door.west": "Back to the main room.",
+    "objective.start": "Recover the memory seals through the south and east doors.",
+    "objective.empty": "Turn on the red lamp and rotate the director.",
+    "objective.emptyReady": "Collect the memory seal.",
+    "objective.hallway1": "Reach the west door.",
+    "objective.hallway1Ready": "Collect the memory seal.",
+    "objective.remaining": "Recover the remaining memory seal.",
+    "objective.complete": "Return to the main room.",
 };
