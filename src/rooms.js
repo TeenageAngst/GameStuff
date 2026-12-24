@@ -2,6 +2,10 @@ import { createNarrative, createLight, createStat, createLightDirector, createLi
 import { TEXTS } from './texts.js';
 import { bindResources, setCheckpoint, updateLightRecovery } from './systems/resources.js';
 import { getObjective } from './systems/objective.js';
+import { hasBothSeals } from './systems/progression.js';
+import mirrorRoom from './data/rooms/mirror.js';
+import stairRoom from './data/rooms/stair.js';
+import heartRoom from './data/rooms/heart.js';
 
 // Room manager: builds rooms from a data-driven registry, with fade transitions.
 //
@@ -68,13 +72,16 @@ export const ROOM_IDS = {
     MAIN: "main",
     EMPTY: "empty",
     HALLWAY1: "hallway1",
+    MIRROR: "mirror",
+    STAIR: "stair",
+    HEART: "heart",
 };
 
 // Data-driven room registry. Each entry defines:
 //   darkness  – lighting darkness level (0 = fully lit, 1 = fully dark)
 //   build     – (k, ctx) => objects[]; creates the room's objects
 //   playerPos – (W, H) => [x, y]; where to place the player on entry
-const ROOMS = {
+export const ROOMS = {
     [ROOM_IDS.MAIN]: {
         width: null, // Use default W
         height: null, // Use default H
@@ -101,6 +108,14 @@ const ROOMS = {
 
             const doorEast = createDoor("main.door.east", [W - 48, H / 2 - 32], ROOM_IDS.HALLWAY1);
             objects.push(doorEast, doorEast.frame, doorEast.handle);
+
+            const doorNorth = createDoor(
+                "main.door.north",
+                [W / 2 - 24, 24],
+                ROOM_IDS.MIRROR,
+                { canOpen: () => hasBothSeals(state) }
+            );
+            objects.push(doorNorth, doorNorth.frame, doorNorth.handle);
 
             return objects;
         },
@@ -300,6 +315,9 @@ const ROOMS = {
             return [150, 150];
         },
     },
+    [ROOM_IDS.MIRROR]: mirrorRoom,
+    [ROOM_IDS.STAIR]: stairRoom,
+    [ROOM_IDS.HEART]: heartRoom,
 };
 
 export function createRooms(k, player, lighting, ui, state) {
@@ -443,7 +461,8 @@ export function createRooms(k, player, lighting, ui, state) {
     // `id` follows the convention: <room>.<type>.<name> e.g. "main.door.south"
     // `target` is the ROOM_IDS value of the room this door leads to.
     // The arrival message is looked up from TEXTS by `id`.
-    function createDoor(id, pos, target) {
+    // `canOpen` can enforce progression without changing ordinary doors.
+    function createDoor(id, pos, target, { canOpen = () => true } = {}) {
         const room = id.split('.')[0];
         const arrivalMessage = TEXTS[id];
         const door = k.add([
@@ -464,8 +483,11 @@ export function createRooms(k, player, lighting, ui, state) {
                 // default entry point.
                 targetRoom: target,
                 interact: () => {
+                    if (!canOpen(state)) return false;
                     state?.set(id, "opened", true);
+                    door.opened = true;
                     transitionTo(target, arrivalMessage);
+                    return true;
                 },
             }
         ]);
@@ -475,12 +497,14 @@ export function createRooms(k, player, lighting, ui, state) {
             k.pos(pos[0] - 4, pos[1] - 4),
             k.color(80, 40, 20),
             k.z(-1),
+            `room:${room}`,
         ]);
         const handle = k.add([
             k.circle(4),
             k.pos(pos[0] + 38, pos[1] + 32),
             k.color(255, 215, 0),
             k.z(1),
+            `room:${room}`,
         ]);
         door.frame = frame;
         door.handle = handle;

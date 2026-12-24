@@ -7,6 +7,13 @@ const PLAYER_STAT_LIMITS = new Map([
     ["power", [0, 100]],
 ]);
 
+// Read a persistent flag without requiring a concrete GameState instance.
+export function readFlag(state, id, key) {
+    return Boolean(
+        state && typeof state.get === "function" && state.get(id, key, false)
+    );
+}
+
 export function createGameState() {
     const objects = new Map();
     const listeners = new Set();
