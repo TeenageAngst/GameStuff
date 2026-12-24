@@ -79,6 +79,12 @@ module.exports = {
     if (errors.length) fail(`Pressing E by a piston threw: ${errors.join(' | ')}`);
     console.log(`PASS: pressing E by a piston does not throw (touching=${touching})`);
 
+    // Snapshot only the handlers present before leaving. Keep the references
+    // in the page so their cancelled flags remain up to date.
+    await page.evaluate(() => {
+      window.__hallwayHandlers = window.__handlers.slice();
+    });
+
     // Leave through the west door; every hallway handler must cancel itself.
     await page.evaluate(() => {
       window.player.nextVulnAt = 0;
@@ -90,7 +96,8 @@ module.exports = {
       () => window.rooms.currentRoom === 'main' && !window.rooms.isTransitioning(),
       null, { timeout: 8000 });
     await sleep(200);
-    const leaked = await page.evaluate(() => window.__handlers.filter((h) => !h.cancelled).length);
+    const leaked = await page.evaluate(() =>
+      window.__hallwayHandlers.filter((h) => !h.cancelled).length);
     if (leaked > 0) fail(`${leaked} hallway update handler(s) still running after leaving`);
     console.log('PASS: all hallway update handlers cancelled after leaving');
 
