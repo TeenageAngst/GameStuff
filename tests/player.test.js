@@ -1,9 +1,10 @@
-const { fail, sleep } = require('./harness');
+const { fail, sleep, dismissTitle } = require('./harness');
 
 module.exports = {
   async run(page) {
     await page.goto('http://localhost:3000');
     await page.waitForSelector('canvas');
+    await dismissTitle(page);
 
     // Initial position
     const initialPos = await page.evaluate(() => {

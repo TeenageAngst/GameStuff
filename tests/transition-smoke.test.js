@@ -1,4 +1,5 @@
 const assert = require('assert').strict;
+const { dismissTitle } = require('./harness');
 
 const VIEW_WIDTH = 800;
 const VIEW_HEIGHT = 600;
@@ -229,6 +230,7 @@ module.exports = {
     await page.waitForFunction(() =>
       window.player && window.rooms && window.lighting);
     await page.click('canvas');
+    await dismissTitle(page);
     await installFadeReader(page);
     await installLifecycleTracker(page);
 

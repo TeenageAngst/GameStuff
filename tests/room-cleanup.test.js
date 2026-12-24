@@ -1,4 +1,4 @@
-const { fail, sleep } = require('./harness');
+const { fail, sleep, dismissTitle } = require('./harness');
 
 async function pressDoorE(page, id) {
   await page.waitForFunction((objectId) => {
@@ -30,6 +30,7 @@ module.exports = {
     await page.waitForSelector('canvas');
     await page.waitForFunction(() => window.rooms !== undefined);
     await page.click('canvas');
+    await dismissTitle(page);
 
     // Track every k.onUpdate handler registered from here on, and whether
     // it gets cancelled.

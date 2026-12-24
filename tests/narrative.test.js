@@ -1,10 +1,11 @@
-const { fail, sleep } = require('./harness');
+const { fail, sleep, dismissTitle } = require('./harness');
 
 module.exports = {
   async run(page) {
     await page.goto('http://localhost:3000');
     await page.waitForSelector('canvas');
     await page.click('canvas');
+    await dismissTitle(page);
 
     // Setup: Ensure we have a player and a way to track the message
     await page.evaluate(() => {

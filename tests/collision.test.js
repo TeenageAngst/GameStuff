@@ -1,10 +1,11 @@
-const { fail, sleep } = require('./harness');
+const { fail, sleep, dismissTitle } = require('./harness');
 
 module.exports = {
   async run(page) {
     await page.goto('http://localhost:3000');
     await page.waitForSelector('canvas');
     await page.click('canvas');
+    await dismissTitle(page);
 
     // The narrative gem at [200, 200] is a 40x40 center-anchored static body
     // (see src/objects.js createGem). Its box spans x:[180,220], y:[180,220]

@@ -1,4 +1,4 @@
-const { fail, sleep } = require('./harness');
+const { fail, sleep, dismissTitle } = require('./harness');
 
 // Read the alpha channel of a single pixel on the lighting overlay canvas.
 // The overlay is the fixed, pointer-events:none canvas the lighting system
@@ -29,6 +29,7 @@ module.exports = {
     await page.goto('http://localhost:3000');
     await page.waitForSelector('canvas');
     await page.click('canvas');
+    await dismissTitle(page);
 
     await page.waitForFunction(() => window.player !== undefined, { timeout: 5000 });
 

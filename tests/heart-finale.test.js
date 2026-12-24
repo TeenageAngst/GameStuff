@@ -1,5 +1,5 @@
 const assert = require('assert').strict;
-const { sleep } = require('./harness');
+const { sleep, dismissTitle } = require('./harness');
 
 const LOCKED_TEXT = 'The Heart Lamp is silent. Align the three receptors and drive off the final wisp.';
 const DRIVE_OFF_TEXT = 'The final wisp dissolves. The Heart Lamp is ready.';
@@ -11,6 +11,7 @@ async function loadGame(page) {
   await page.waitForFunction(() =>
     window.player && window.rooms && window.gameState && window.ui && window.resources);
   await page.click('canvas');
+  await dismissTitle(page);
   await page.evaluate(() => {
     window.__heartMessages = [];
     const originalShow = window.ui.show;

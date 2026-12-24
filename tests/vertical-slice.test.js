@@ -1,5 +1,5 @@
 const assert = require('assert').strict;
-const { sleep } = require('./harness');
+const { sleep, dismissTitle } = require('./harness');
 
 async function loadGame(page) {
   await page.goto('http://localhost:3000');
@@ -7,6 +7,7 @@ async function loadGame(page) {
     window.player && window.rooms && window.resources && window.gameState
   );
   await page.click('canvas');
+  await dismissTitle(page);
 }
 
 async function positionAt(page, id) {

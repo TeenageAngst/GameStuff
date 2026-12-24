@@ -1,10 +1,11 @@
-const { fail, sleep } = require('./harness');
+const { fail, sleep, dismissTitle } = require('./harness');
 
 module.exports = {
   async run(page) {
     await page.goto('http://localhost:3000');
     await page.waitForSelector('canvas');
     await page.click('canvas');
+    await dismissTitle(page);
 
     // Walk through the east door into the hallway: the door spans
     // x:[752,800], y:[268,332]; park the player overlapping its left edge.
