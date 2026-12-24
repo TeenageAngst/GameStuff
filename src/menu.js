@@ -203,9 +203,9 @@ export function createMenu(options) {
     root.querySelector("#menu-title").addEventListener("click", showTitle);
     root.querySelector("#menu-close-journal").addEventListener("click", hideMenus);
 
-    // The initial title controls are visible without freezing a fresh game;
-    // this preserves the existing immediate-play browser fixtures.
-    showPanel("title");
+    // The initial title is an active menu: it freezes gameplay and blocks
+    // keyboard input until New Game or Continue explicitly dismisses it.
+    showTitle();
 
     return {
         element: root,
