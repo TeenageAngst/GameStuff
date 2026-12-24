@@ -110,40 +110,113 @@ module.exports = {
     assert.equal(failedRewind.activeCount, failedRewind.previousCount);
     console.log('PASS: failed rewind preserves the current room and recovers safely');
 
-    // A null rewind result must also be handled by lethal damage without
-    // leaving a health-zero frozen player.
+    // Force failed lethal rewind with an overlapping wisp. The hit must leave
+    // a playable player with knockback and a full 1.2-second iframe window.
     await enterHallway(page);
-    const failedDamage = await page.evaluate(() => {
-      const originalRewind = rooms.rewindTo;
-      let result;
-      try {
-        rooms.rewindTo = () => null;
-        gameState.set('player', 'health', 1);
-        gameState.set('player', 'ammo', 0);
-        gameState.set('player', 'power', 0);
-        player.frozen = true;
-        result = resources.damagePlayer(1);
-      } finally {
-        rooms.rewindTo = originalRewind;
-      }
+    const firstHit = await page.evaluate(() => {
+      const enemy = k.get('enemy').find((object) => object.exists());
+      window.__iframeEnemy = enemy;
+      window.__originalRewind = rooms.rewindTo;
+      window.__rewindCalls = 0;
+      rooms.rewindTo = () => { window.__rewindCalls += 1; return null; };
+      player.pos.x = enemy.pos.x;
+      player.pos.y = enemy.pos.y;
+      player.nextVulnAt = 0;
+      player.frozen = true;
+      gameState.set('player', 'health', 1);
+      gameState.set('player', 'ammo', 0);
+      gameState.set('player', 'power', 0);
+      const result = resources.damagePlayer(1, enemy);
+      const immediateResult = resources.damagePlayer(1, enemy);
       return {
         result,
+        immediateResult,
+        calls: window.__rewindCalls,
         current: rooms.currentRoom,
         stateRoom: gameState.get('room', 'current'),
         health: gameState.get('player', 'health'),
         ammo: gameState.get('player', 'ammo'),
         power: gameState.get('player', 'power'),
         frozen: player.frozen,
+        nextVulnAt: player.nextVulnAt,
+        now: k.time(),
+        knockVX: player.knockVX,
+        knockVY: player.knockVY,
       };
     });
-    assert(!failedDamage.result);
-    assert.equal(failedDamage.current, 'hallway1');
-    assert.equal(failedDamage.stateRoom, 'hallway1');
-    assert(failedDamage.health >= 1);
-    assert(failedDamage.ammo >= 1);
-    assert(failedDamage.power >= 50);
-    assert.equal(failedDamage.frozen, false);
-    console.log('PASS: failed lethal rewind recovers without stranding the player');
+    assert.equal(firstHit.result, false);
+    assert.equal(firstHit.immediateResult, false);
+    assert.equal(firstHit.calls, 1);
+    assert.equal(firstHit.current, 'hallway1');
+    assert.equal(firstHit.stateRoom, 'hallway1');
+    assert.equal(firstHit.health, 1);
+    assert.equal(firstHit.ammo, 1);
+    assert.equal(firstHit.power, 50);
+    assert.equal(firstHit.frozen, false);
+    assert.equal(firstHit.knockVY, -380);
+    assert(Math.abs(firstHit.nextVulnAt - firstHit.now - 1.2) < 0.05);
+
+    try {
+      // A repeat hit at 500 ms must still be blocked by the iframe window.
+      await page.waitForFunction(
+        (target) => k.time() >= target,
+        firstHit.now + 0.5,
+        { timeout: 10000 },
+      );
+      const halfway = await page.evaluate(() => {
+        const enemy = window.__iframeEnemy;
+        player.pos.x = enemy.pos.x;
+        player.pos.y = enemy.pos.y;
+        const result = resources.damagePlayer(1, enemy);
+        return {
+          result,
+          calls: window.__rewindCalls,
+          health: gameState.get('player', 'health'),
+          nextVulnAt: player.nextVulnAt,
+          now: k.time(),
+        };
+      });
+      assert.equal(halfway.result, false);
+      assert.equal(halfway.calls, 1);
+      assert.equal(halfway.health, 1);
+      assert(halfway.now < firstHit.nextVulnAt);
+      assert(halfway.nextVulnAt > halfway.now);
+
+      // Move away before the window expires so automatic contact cannot
+      // trigger another rewind before the deliberate post-window hit.
+      await page.evaluate(() => {
+        player.pos.x = 700;
+        player.pos.y = 150;
+      });
+      await page.waitForFunction(
+        (target) => k.time() >= target,
+        firstHit.nextVulnAt + 0.05,
+        { timeout: 10000 },
+      );
+      const after = await page.evaluate(() => {
+        const enemy = window.__iframeEnemy;
+        gameState.set('player', 'health', 2);
+        player.pos.x = enemy.pos.x;
+        player.pos.y = enemy.pos.y;
+        const result = resources.damagePlayer(1, enemy);
+        return {
+          result,
+          calls: window.__rewindCalls,
+          health: gameState.get('player', 'health'),
+          nextVulnAt: player.nextVulnAt,
+          now: k.time(),
+          knockVY: player.knockVY,
+        };
+      });
+      assert.equal(after.result, true);
+      assert.equal(after.calls, 1);
+      assert.equal(after.health, 1);
+      assert(after.nextVulnAt > after.now);
+      assert.notEqual(after.knockVY, 0);
+    } finally {
+      await page.evaluate(() => { rooms.rewindTo = window.__originalRewind; });
+    }
+    console.log('PASS: failed lethal rewind preserves iframes and blocks repeat damage');
 
     // Partial bindings must fail before any stat write or subscriber call.
     await loadGame(page);
