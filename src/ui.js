@@ -53,12 +53,13 @@ export function createUI(k) {
     ]);
 
     // Keep the current objective visible independently of transient narrative
-    // messages. `fixed` keeps it on screen while the camera follows the player.
+    // messages. The fixed component keeps it on screen while the camera moves.
     const objectiveText = k.add([
-        k.text("", { size: 20, width: 760, align: "left", fixed: true }),
+        k.text("", { size: 20, width: 760, align: "left" }),
         k.pos(16, 16),
         k.color(255, 230, 150),
         k.z(90),
+        k.fixed(),
     ]);
     let currentObjective = "";
 
