@@ -249,13 +249,13 @@ export function createLightDirector(k, id, lamp, lighting, player) {
     place();
 
     const update = k.onUpdate(() => {
-        if (housing.destroyed) {
+        if (!housing.exists()) {
             update.cancel(); // housing is gone; stop tracking it
             return;
         }
         // Pushing: the ring only spins while the player is pushing the handle.
         // Pushing the ring body itself does nothing.
-        if (player && !player.destroyed && player.isColliding(handle)) {
+        if (player && player.exists() && player.isColliding(handle)) {
             const playerAngle = Math.atan2(player.pos.y - cy, player.pos.x - cx);
             let diff = playerAngle - angle;
             while (diff > Math.PI) diff -= 2 * Math.PI;
@@ -301,7 +301,7 @@ export function createEnemy(k, id, player, opts = {}) {
 
     let t = phase;
     const update = k.onUpdate(() => {
-        if (enemy.destroyed) {
+        if (!enemy.exists()) {
             update.cancel();
             return;
         }
@@ -310,7 +310,7 @@ export function createEnemy(k, id, player, opts = {}) {
         enemy.pos.y = y + Math.sin(t * 1.6 + phase) * yAmp;
         // Knockback on touch, with an invulnerability window so one
         // touch doesn't chain-stun the player.
-        if (player && !player.destroyed && enemy.isColliding(player)) {
+        if (player && player.exists() && enemy.isColliding(player)) {
             const now = k.time();
             if (now >= (player.nextVulnAt || 0)) {
                 let dx = player.pos.x - enemy.pos.x;
@@ -483,7 +483,7 @@ export function createGem(k, id, pos, spriteName, opts = {}) {
     let frameTimer = 0;
     let frame = 0;
     const update = k.onUpdate(() => {
-        if (gem.destroyed) {
+        if (!gem.exists()) {
             update.cancel();
             return;
         }
