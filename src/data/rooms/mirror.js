@@ -112,7 +112,12 @@ export const mirrorRoom = {
             "mirror.narrative.longing",
             [W / 2 + 260, H / 2],
             "gem-green",
-            { interact: () => ui?.show?.(TEXTS["mirror.narrative.longing"]) }
+            {
+                interact: () => {
+                    state?.set("mirror.narrative.longing", "read", true);
+                    ui?.show?.(TEXTS["mirror.narrative.longing"]);
+                },
+            }
         ));
 
         const southDoor = createDoor(

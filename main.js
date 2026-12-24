@@ -10,6 +10,8 @@ import { createSaveStore } from './src/save.js';
 import { createHud } from './src/hud.js';
 import { TEXTS } from './src/texts.js';
 import { damagePlayer, rewindPlayer, shadowStep, useFlare } from './src/systems/resources.js';
+import { createMenu } from './src/menu.js';
+import { setInputBlocked } from './src/systems/input.js';
 
 const k = kaplay({
     background: [0, 0, 0],
@@ -28,7 +30,22 @@ let rooms = null;
 let player = null;
 let applyingSnapshot = false;
 let saveSubscription = null;
+let menu = null;
+let menuPauseActive = false;
+let frozenBeforeMenu = false;
 window.saveStore = saveStore;
+
+function setMenuPaused(paused) {
+    const next = Boolean(paused);
+    if (next && !menuPauseActive && player) {
+        frozenBeforeMenu = Boolean(player.frozen);
+        player.frozen = true;
+    } else if (!next && menuPauseActive && player) {
+        player.frozen = frozenBeforeMenu;
+    }
+    menuPauseActive = next;
+    setInputBlocked(next);
+}
 
 const playerDefaults = {
     health: 6,
@@ -77,32 +94,42 @@ function restoreSnapshot(snapshot) {
     }
 }
 
-// The title/pause UI in the next task can call these small composition-root
-// APIs without taking ownership of persistence or room lifecycle.
+// The title/pause/journal UI calls these composition-root APIs without taking
+// ownership of persistence or room lifecycle.
 function continueGame() {
     const snapshot = saveStore.load();
+    // Validation happens before any live player, room, or menu state changes.
     if (!snapshot || !restoreSnapshot(snapshot)) return false;
-    applyPlayerDefaults();
-    syncPlayerFromState();
-
-    if (player && rooms) {
-        const checkpointRoom = gameState.get("checkpoint", "room", null);
-        const checkpointSpawn = gameState.get("checkpoint", "spawn", null);
-        const hasCheckpointRoom = typeof checkpointRoom === "string" &&
-            Object.prototype.hasOwnProperty.call(ROOMS, checkpointRoom);
-        const target = hasCheckpointRoom ? checkpointRoom : ROOM_IDS.MAIN;
-        const spawn = hasCheckpointRoom && checkpointSpawn
-            ? checkpointSpawn
-            : rooms.getDefaultSpawn(target);
-        // rewindTo rebuilds only persistent room state and fresh transient
-        // entities; it never serializes or revives the old room's enemies.
-        if (!rooms.rewindTo(target, spawn)) return false;
+    setMenuPaused(false);
+    applyingSnapshot = true;
+    try {
+        applyPlayerDefaults();
         syncPlayerFromState();
+
+        if (player && rooms) {
+            const checkpointRoom = gameState.get("checkpoint", "room", null);
+            const checkpointSpawn = gameState.get("checkpoint", "spawn", null);
+            const hasCheckpointRoom = typeof checkpointRoom === "string" &&
+                Object.prototype.hasOwnProperty.call(ROOMS, checkpointRoom);
+            const target = hasCheckpointRoom ? checkpointRoom : ROOM_IDS.MAIN;
+            const spawn = hasCheckpointRoom && checkpointSpawn
+                ? checkpointSpawn
+                : rooms.getDefaultSpawn(target);
+            // Rebuild transient entities without recording a fallback checkpoint.
+            // In particular, an unsafe saved spawn must not overwrite the loaded
+            // checkpoint when the room manager chooses a safe arrival position.
+            if (!rooms.rewindTo(target, spawn, false)) return false;
+            syncPlayerFromState();
+        }
+    } finally {
+        applyingSnapshot = false;
     }
+    menu?.hideMenus();
     return true;
 }
 
 function newGame() {
+    setMenuPaused(false);
     saveStore.clear();
     applyingSnapshot = true;
     let rewound = true;
@@ -124,19 +151,31 @@ function newGame() {
     // Room reconstruction can emit checkpoint writes; reset must leave no
     // save behind so the next reload offers a clean New Game.
     saveStore.clear();
+    menu?.hideMenus();
     return rewound;
 }
 
 function installSaveHooks() {
     if (saveSubscription) return;
-    saveSubscription = gameState.subscribe((id, key) => {
+    let previousAmmo = Number(gameState.get("player", "ammo", 3));
+    if (!Number.isFinite(previousAmmo)) previousAmmo = 3;
+    saveSubscription = gameState.subscribe((id, key, value) => {
+        if (id === "player" && key === "ammo") {
+            const nextAmmo = Number(value);
+            const ammoIncreased = Number.isFinite(nextAmmo) && nextAmmo > previousAmmo;
+            if (Number.isFinite(nextAmmo)) previousAmmo = nextAmmo;
+            // Spending a flare is an action in progress, not a recovery event.
+            // Only a subsequent increase/recovery may trigger an auto-save.
+            if (!applyingSnapshot && ammoIncreased) saveGame();
+            return;
+        }
         if (applyingSnapshot) return;
         const roomTransition = id === "room" && key === "current";
         const checkpoint = id === "checkpoint";
         const lamp = key === "lightOn" || key === "nubOn";
         const seal = key === "memorySeal";
-        const ammoRecovery = id === "player" && key === "ammo";
-        if (roomTransition || checkpoint || lamp || seal || ammoRecovery) {
+        const narrativeRead = key === "read";
+        if (roomTransition || checkpoint || lamp || seal || narrativeRead) {
             saveGame();
         }
     });
@@ -146,6 +185,21 @@ window.saveGame = saveGame;
 window.continueGame = continueGame;
 window.newGame = newGame;
 window.resetGame = newGame;
+
+menu = createMenu({
+    state: gameState,
+    onNewGame: () => newGame(),
+    onContinue: () => continueGame(),
+    onSave: () => saveGame(),
+    onReset: () => newGame(),
+    onPause: () => setMenuPaused(true),
+    onResume: () => setMenuPaused(false),
+});
+window.menu = menu;
+window.showTitle = () => menu.showTitle();
+window.showPause = () => menu.showPause();
+window.showJournal = () => menu.showJournal();
+window.hideMenus = () => menu.hideMenus();
 
 // HUD side panel: a DOM element left of the canvas, driven by player state.
 // Exposed for playtesting and future tests.
@@ -210,6 +264,10 @@ k.onLoad(() => {
     window.ui = ui;
     player = createPlayer(k, gameState);
     window.player = player;
+    if (menuPauseActive) {
+        frozenBeforeMenu = Boolean(player.frozen);
+        player.frozen = true;
+    }
     syncPlayerFromState();
     setupInteraction(k, player);
 

@@ -1,5 +1,6 @@
 import { bindResources, shadowStep, useFlare } from "./systems/resources.js";
 import { bindPlayerState, cyclePlayerTool } from "./state.js";
+import { isInputBlocked } from "./systems/input.js";
 
 export function createPlayer(k, state) {
     const player = k.add([
@@ -26,13 +27,13 @@ export function createPlayer(k, state) {
     });
 
     k.onKeyPress("space", () => {
-        if (state) useFlare(state);
+        if (!isInputBlocked() && state) useFlare(state);
     });
     k.onKeyPress("shift", () => {
-        if (state) shadowStep(state, player);
+        if (!isInputBlocked() && state) shadowStep(state, player);
     });
     k.onKeyPress("q", () => {
-        if (player.exists()) cyclePlayerTool(state, player);
+        if (!isInputBlocked() && player.exists()) cyclePlayerTool(state, player);
     });
 
     // Keep the player inside the current room's bounds.

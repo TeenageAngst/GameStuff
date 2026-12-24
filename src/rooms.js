@@ -94,7 +94,10 @@ export const ROOMS = {
             // Floating gems (were plain squares): green shows the narrative
             // text, red toggles speed. Both bob, spin, and stay interactable.
             objects.push(createGem(k, "main.narrative.air", [200, 200], "gem-green", {
-                interact: () => ui.show(TEXTS["main.narrative.air"]),
+                interact: () => {
+                    state?.set("main.narrative.air", "read", true);
+                    ui.show(TEXTS["main.narrative.air"]);
+                },
             }));
             objects.push(createLight(k, "main.environment.light", [400, 200], lighting, undefined, state));
             objects.push(createGem(k, "main.stat.speed", [600, 200], "gem-red", {

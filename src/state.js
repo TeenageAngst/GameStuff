@@ -1,6 +1,6 @@
 // Minimal in-memory persistent state, keyed by compound object ID.
 // Room entities remain transient; only values explicitly written here survive
-// room transitions. Storage is intentionally left for later.
+// room transitions. The save store validates snapshots at this boundary.
 const PLAYER_STAT_LIMITS = new Map([
     ["health", [0, 6]],
     ["ammo", [0, 3]],
@@ -19,6 +19,75 @@ function isPlainObject(value) {
     if (!value || typeof value !== "object") return false;
     const prototype = Object.getPrototypeOf(value);
     return prototype === Object.prototype || prototype === null;
+}
+
+function isFiniteNumber(value) {
+    return typeof value === "number" && Number.isFinite(value);
+}
+
+function isJsonValue(value, seen = new Set()) {
+    if (value === null || typeof value === "string" || typeof value === "boolean") {
+        return true;
+    }
+    if (isFiniteNumber(value)) return true;
+    if (!value || typeof value !== "object" || seen.has(value)) return false;
+    if (!Array.isArray(value) && !isPlainObject(value)) return false;
+    seen.add(value);
+    const valid = Object.values(value).every((entry) => isJsonValue(entry, seen));
+    seen.delete(value);
+    return valid;
+}
+
+const PLAYER_NUMBER_KEYS = new Set(["health", "ammo", "power", "speed"]);
+const PLAYER_BOOLEAN_KEYS = new Set(["hasPrism", "prismDeployed"]);
+const BOOLEAN_STATE_KEYS = new Set([
+    "read",
+    "lightOn",
+    "nubOn",
+    "memorySeal",
+    "sealUnlocked",
+    "opened",
+    "active",
+    "receptorsAligned",
+    "splitBeamComplete",
+    "gauntletComplete",
+    "wispDrivenOff",
+]);
+
+function isValidSpawn(value) {
+    if (Array.isArray(value)) {
+        return value.length >= 2 && isFiniteNumber(value[0]) && isFiniteNumber(value[1]);
+    }
+    return isPlainObject(value) && isFiniteNumber(value.x) && isFiniteNumber(value.y);
+}
+
+// Validate the complete snapshot before restore replaces any live state. Most
+// flags remain deliberately open-ended, while the fields consumed by gameplay
+// have explicit JSON types so corrupt saves cannot be coerced into live stats.
+export function validateSnapshot(snapshot) {
+    if (!isPlainObject(snapshot)) return false;
+    for (const [id, bucket] of Object.entries(snapshot)) {
+        if (!id || !isPlainObject(bucket)) return false;
+        for (const [key, value] of Object.entries(bucket)) {
+            if (!key || !isJsonValue(value)) return false;
+            if (id === "player") {
+                if (PLAYER_NUMBER_KEYS.has(key) && !isFiniteNumber(value)) return false;
+                if (PLAYER_BOOLEAN_KEYS.has(key) && typeof value !== "boolean") return false;
+                if (key === "equipped" && typeof value !== "string") return false;
+            }
+            if (id === "checkpoint") {
+                if (key === "room" && (typeof value !== "string" || !value)) return false;
+                if (key === "spawn" && !isValidSpawn(value)) return false;
+            }
+            if (id === "room" && key === "current" &&
+                (typeof value !== "string" || !value)) return false;
+            if (BOOLEAN_STATE_KEYS.has(key) && typeof value !== "boolean") return false;
+            if (id === "heart" && key === "ending" && value !== "wake" && value !== "dream") {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // GameState values are expected to be small, JSON-safe persistent values.
@@ -220,7 +289,7 @@ export function createGameState() {
             return snapshot;
         },
         restore(snapshot) {
-            if (!isPlainObject(snapshot)) return false;
+            if (!validateSnapshot(snapshot)) return false;
             const restored = new Map();
             for (const [id, bucket] of Object.entries(snapshot)) {
                 if (!id || !isPlainObject(bucket)) return false;

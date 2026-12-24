@@ -1,3 +1,5 @@
+import { isInputBlocked } from "./systems/input.js";
+
 export function createUI(k) {
     // NOTE: This kaplay build (3001.0.19) has no `visible` property on game
     // objects, so we hide/show the message box and text via `opacity`
@@ -131,6 +133,7 @@ export function createUI(k) {
     }
 
     function selectChoice(choice) {
+        if (isInputBlocked()) return false;
         const session = choiceSession;
         if (!session?.active) return false;
         const selected = session.choices.find((entry) => entry.id === choice);
@@ -165,7 +168,7 @@ export function createUI(k) {
                 if (index === 1) keys.push("d");
                 for (const key of keys) {
                     const controller = k.onKeyPress(key, () => {
-                        if (choiceSession === session && session.active) {
+                        if (choiceSession === session && session.active && !isInputBlocked()) {
                             selectChoice(choice.id);
                         }
                     });
