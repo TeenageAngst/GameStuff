@@ -16,6 +16,53 @@ import { bindResources, getCheckpoint, setCheckpoint } from './systems/resources
 
 const FADE_TIME = 0.4; // seconds per half of the transition (out and in)
 
+function pointFrom(value) {
+    if (!value) return null;
+    const x = Number(value.x ?? value[0]);
+    const y = Number(value.y ?? value[1]);
+    return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+}
+
+// Kaplay caches worldArea() until physics resolves. Compute conservative
+// world-space AABBs from the current transforms instead, so validating a
+// candidate spawn never requires moving the live player.
+function objectBounds(obj, position = obj?.pos) {
+    const point = pointFrom(position);
+    if (!obj || !point) return null;
+    const scale = obj.scale;
+    const sx = typeof scale === "number" ? Math.abs(scale) : Math.abs(scale?.x ?? 1);
+    const sy = typeof scale === "number" ? Math.abs(scale) : Math.abs(scale?.y ?? 1);
+    const width = (obj.width || (obj.radius ? obj.radius * 2 : 32)) * sx;
+    const height = (obj.height || (obj.radius ? obj.radius * 2 : 32)) * sy;
+    const anchor = typeof obj.anchor === "string" ? obj.anchor : "topleft";
+    const ax = /right/.test(anchor) ? 1 : /left/.test(anchor) ? 0 : 0.5;
+    const ay = /bot/.test(anchor) ? 1 : /top/.test(anchor) ? 0 : 0.5;
+    const left = point.x - ax * width;
+    const top = point.y - ay * height;
+    const cx = left + width / 2;
+    const cy = top + height / 2;
+    const angle = (Number(obj.angle) || 0) * Math.PI / 180;
+    const cos = Math.abs(Math.cos(angle));
+    const sin = Math.abs(Math.sin(angle));
+    const rotatedW = width * cos + height * sin;
+    const rotatedH = width * sin + height * cos;
+    return {
+        left: cx - rotatedW / 2,
+        right: cx + rotatedW / 2,
+        top: cy - rotatedH / 2,
+        bottom: cy + rotatedH / 2,
+    };
+}
+
+function boundsOverlap(a, b) {
+    return a.left < b.right && a.right > b.left &&
+        a.top < b.bottom && a.bottom > b.top;
+}
+
+function objectActive(obj) {
+    return typeof obj.exists === "function" ? obj.exists() : true;
+}
+
 export const ROOM_IDS = {
     MAIN: "main",
     EMPTY: "empty",
@@ -412,12 +459,77 @@ export function createRooms(k, player, lighting, ui, state) {
         return room.playerPos(W, H);
     }
 
-    function placePlayerAt(roomId, spawn) {
+    function clampSpawn(roomId, spawn) {
+        const point = pointFrom(spawn);
         const room = ROOMS[roomId];
+        if (!point || !room) return null;
+        const scale = player.scale;
+        const sx = typeof scale === "number" ? Math.abs(scale) : Math.abs(scale?.x ?? 1);
+        const sy = typeof scale === "number" ? Math.abs(scale) : Math.abs(scale?.y ?? 1);
+        const halfW = (player.width || 32) * sx / 2;
+        const halfH = (player.height || 32) * sy / 2;
         const roomW = room.width || W;
         const roomH = room.height || H;
-        player.pos.x = Math.max(16, Math.min(roomW - 16, spawn.x));
-        player.pos.y = Math.max(16, Math.min(roomH - 16, spawn.y));
+        const minX = Math.min(halfW, roomW / 2);
+        const maxX = Math.max(roomW - halfW, roomW / 2);
+        const minY = Math.min(halfH, roomH / 2);
+        const maxY = Math.max(roomH - halfH, roomH / 2);
+        return {
+            x: Math.max(minX, Math.min(maxX, point.x)),
+            y: Math.max(minY, Math.min(maxY, point.y)),
+        };
+    }
+
+    function isSafeSpawn(roomId, spawn) {
+        const point = pointFrom(spawn);
+        const room = ROOMS[roomId];
+        if (!point || !room) return false;
+        const playerBox = objectBounds(player, point);
+        if (!playerBox) return false;
+        const roomW = room.width || W;
+        const roomH = room.height || H;
+        if (playerBox.left < 0 || playerBox.top < 0 ||
+            playerBox.right > roomW || playerBox.bottom > roomH) return false;
+
+        for (const obj of roomObjects) {
+            if (!obj || !objectActive(obj) || obj === player) continue;
+            const tags = obj.tags || [];
+            const solid = (obj.area && obj.isStatic === true) || tags.includes("shadowCaster");
+            const enemy = tags.includes("enemy");
+            if (!solid && !enemy) continue;
+            const box = objectBounds(obj);
+            if (box && boundsOverlap(playerBox, box)) return false;
+        }
+        return true;
+    }
+
+    function resolveSpawn(roomId, spawn) {
+        const room = ROOMS[roomId];
+        if (!room) return null;
+        const roomW = room.width || W;
+        const roomH = room.height || H;
+        const base = pointFrom(getDefaultSpawn(roomId)) || { x: roomW / 2, y: roomH / 2 };
+        const candidates = [spawn, base];
+        for (const [dx, dy] of [
+            [64, 0], [-64, 0], [0, 64], [0, -64],
+            [128, 0], [-128, 0], [0, 128], [0, -128],
+        ]) {
+            candidates.push({ x: base.x + dx, y: base.y + dy });
+        }
+        candidates.push({ x: roomW / 2, y: roomH / 2 });
+        for (const candidate of candidates) {
+            const point = clampSpawn(roomId, candidate);
+            if (point && isSafeSpawn(roomId, point)) return point;
+        }
+        return null;
+    }
+
+    function placePlayerAt(roomId, spawn) {
+        const safeSpawn = resolveSpawn(roomId, spawn);
+        if (!safeSpawn) return null;
+        player.pos.x = safeSpawn.x;
+        player.pos.y = safeSpawn.y;
+        return safeSpawn;
     }
 
     // Rewind is deliberately synchronous: the next frame sees only the
@@ -434,10 +546,12 @@ export function createRooms(k, player, lighting, ui, state) {
         currentRoom = target;
         buildRoom(target);
         lighting.setDarkness(ROOMS[target].darkness);
-        if (spawn && Number.isFinite(spawn.x) && Number.isFinite(spawn.y)) {
-            placePlayerAt(target, spawn);
-        } else {
-            placePlayer(target);
+        // Validate again after the room and its moving objects are rebuilt;
+        // a saved position that was safe before death may not be safe now.
+        const restoredSpawn = placePlayerAt(target, spawn);
+        if (!restoredSpawn) {
+            player.frozen = true;
+            return null;
         }
         player.frozen = false;
         player.knockVX = 0;
@@ -445,7 +559,8 @@ export function createRooms(k, player, lighting, ui, state) {
         player.nextVulnAt = 0;
         player.shadowStep = null;
         player.opacity = 1;
-        state?.set("room", "current", target);
+        setCheckpoint(state, target, restoredSpawn);
+        return { room: target, spawn: restoredSpawn };
     }
 
     function transitionTo(target, arrivalMessage) {
@@ -471,10 +586,11 @@ export function createRooms(k, player, lighting, ui, state) {
                     lighting.setDarkness(ROOMS[targetRoom].darkness);
                     currentRoom = targetRoom;
                     placePlayer(targetRoom, sourceRoom);
-                    setCheckpoint(state, targetRoom, {
+                    const safeArrival = placePlayerAt(targetRoom, {
                         x: player.pos.x,
                         y: player.pos.y,
                     });
+                    if (safeArrival) setCheckpoint(state, targetRoom, safeArrival);
                     fadeTarget = 0;
                 }
             } else {
@@ -519,11 +635,16 @@ export function createRooms(k, player, lighting, ui, state) {
         },
         isTransitioning: () => transitioning,
         getDefaultSpawn,
+        resolveSpawn,
         rewindTo,
     };
     bindResources(state, { k, player, lighting, rooms });
     if (!getCheckpoint(state)) {
-        setCheckpoint(state, currentRoom, { x: player.pos.x, y: player.pos.y });
+        const initialSpawn = placePlayerAt(currentRoom, {
+            x: player.pos.x,
+            y: player.pos.y,
+        });
+        if (initialSpawn) setCheckpoint(state, currentRoom, initialSpawn);
     }
     return rooms;
 }

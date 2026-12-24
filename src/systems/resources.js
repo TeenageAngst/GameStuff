@@ -1,5 +1,10 @@
 // Resource, damage, and checkpoint rules. Runtime objects are kept outside
 // GameState so the persistent state remains a small, serializable store.
+//
+// REQUIRED SETUP: call bindResources(state, runtime) before any gameplay API.
+// The runtime must include live k/player objects; the room manager adds the
+// lighting and rewind hooks. Unbound gameplay calls return false without
+// changing state.
 const runtimes = new WeakMap();
 
 const FULL_HEALTH = 6;
@@ -96,26 +101,20 @@ export function getCheckpoint(state) {
     return room && spawn ? { room, spawn } : null;
 }
 
-// Lamp activation uses the player's current safe position. The room manager
-// binds itself before gameplay input, so this also works for wall switches.
+// Lamp activation asks the room manager to validate the player's position
+// against current solid geometry and enemies. The room manager supplies the
+// safe-default fallback; without that hook we do not store an unsafe spawn.
 export function checkpointLamp(state, lamp) {
     const runtime = runtimeFor(state);
-    const player = runtime?.player;
-    const room = runtime?.rooms?.currentRoom ||
+    if (!runtime) return null;
+    const player = runtime.player;
+    const room = runtime.rooms?.currentRoom ||
         (state && typeof state.get === "function"
             ? state.get("room", "current", "main")
             : "main");
-    let spawn = normalizeSpawn(player?.pos);
-    if (spawn && player && runtime?.k && typeof runtime.k.get === "function") {
-        const touchingEnemy = runtime.k.get("enemy").some((enemy) => {
-            const active = typeof enemy.exists === "function" ? enemy.exists() : true;
-            return active && typeof enemy.isColliding === "function" && enemy.isColliding(player);
-        });
-        if (touchingEnemy) {
-            spawn = normalizeSpawn(runtime.rooms?.getDefaultSpawn?.(room)) || spawn;
-        }
-    }
-    spawn = spawn || normalizeSpawn(lamp?.pos);
+    const requested = normalizeSpawn(player?.pos) || normalizeSpawn(lamp?.pos);
+    if (!requested || typeof runtime.rooms?.resolveSpawn !== "function") return null;
+    const spawn = runtime.rooms.resolveSpawn(room, requested);
     return spawn ? setCheckpoint(state, room, spawn) : null;
 }
 
@@ -180,15 +179,16 @@ function createFlare(runtime, player) {
 
 export function useFlare(state) {
     if (!state) return false;
+    const runtime = runtimeFor(state);
+    if (!runtime || !runtime.k || !playerFor(state)) return false;
     const ammo = Number(readStat(state, "ammo", 3));
     if (!Number.isFinite(ammo) || ammo < 1) return false;
 
     // Check before writing or creating anything: an empty flare is a true
     // no-op, including no visual burst and no subscriber notification.
     writeStat(state, "ammo", ammo - 1);
-    const runtime = runtimeFor(state);
     const player = playerFor(state);
-    if (runtime && player) createFlare(runtime, player);
+    createFlare(runtime, player);
     return true;
 }
 
@@ -209,6 +209,8 @@ function dashDirection(player) {
 
 export function shadowStep(state, player) {
     if (!state) return false;
+    const runtime = runtimeFor(state);
+    if (!runtime || !runtime.k) return false;
     const actualPlayer = playerFor(state, player);
     const power = Number(readStat(state, "power", 100));
     if (!actualPlayer || actualPlayer.frozen || !Number.isFinite(power) || power < SHADOW_STEP_COST) {
@@ -230,16 +232,19 @@ export function shadowStep(state, player) {
 
 export function damagePlayer(state, amount, source, fallbackDirection) {
     if (!state) return false;
+    const runtime = runtimeFor(state);
+    const player = playerFor(state);
+    if (!runtime || !runtime.k || !player) return false;
     const damage = Number(amount);
     if (!Number.isFinite(damage) || damage <= 0) return false;
 
-    const player = playerFor(state);
-    const now = player ? nowFor(state, player) : 0;
+    const now = nowFor(state, player);
     if (player && now < (player.nextVulnAt || 0)) return false;
 
     const storedHealth = Number(readStat(state, "health", FULL_HEALTH));
     const health = Number.isFinite(storedHealth) ? storedHealth : FULL_HEALTH;
     const nextHealth = Math.max(0, health - damage);
+    if (nextHealth <= 0 && typeof runtime.rooms?.rewindTo !== "function") return false;
     writeStat(state, "health", nextHealth);
 
     if (player?.pos) {
@@ -268,21 +273,27 @@ export function damagePlayer(state, amount, source, fallbackDirection) {
         player.nextVulnAt = now + DAMAGE_IFRAMES;
     }
 
-    // A bound game runtime performs the death rewind immediately. Keeping
-    // the unbound state path side-effect-free also makes the rules reusable.
-    if (nextHealth <= 0 && runtimeFor(state)) rewindPlayer(state);
+    // Lethal damage requires the bound room manager's rewind hook, checked
+    // above before any health or knockback mutation.
+    if (nextHealth <= 0) rewindPlayer(state);
     return true;
 }
 
 export function rewindPlayer(state) {
     if (!state) return false;
     const runtime = runtimeFor(state);
+    if (!runtime || typeof runtime.rooms?.rewindTo !== "function") return false;
     const checkpoint = getCheckpoint(state) || (() => {
         const room = "main";
-        const spawn = normalizeSpawn(runtime?.rooms?.getDefaultSpawn?.(room)) ||
+        const spawn = normalizeSpawn(runtime.rooms.getDefaultSpawn?.(room)) ||
             { x: 400, y: 460 };
         return { room, spawn };
     })();
+
+    // Let the room manager rebuild and validate the spawn first. A missing or
+    // unsafe restoration must not partially restore resources.
+    const restored = runtime.rooms.rewindTo(checkpoint.room, checkpoint.spawn);
+    if (!restored) return false;
 
     const ammo = Number(readStat(state, "ammo", 3));
     const power = Number(readStat(state, "power", 100));
@@ -290,7 +301,7 @@ export function rewindPlayer(state) {
     writeStat(state, "ammo", Number.isFinite(ammo) ? Math.max(1, ammo) : 1);
     writeStat(state, "power", Number.isFinite(power) ? Math.max(50, power) : 50);
 
-    const player = playerFor(state);
+    const player = runtime.player;
     if (player) {
         player.knockVX = 0;
         player.knockVY = 0;
@@ -298,18 +309,10 @@ export function rewindPlayer(state) {
         player.shadowStep = null;
         player.opacity = 1;
     }
-
-    if (runtime?.rooms && typeof runtime.rooms.rewindTo === "function") {
-        runtime.rooms.rewindTo(checkpoint.room, checkpoint.spawn);
-    } else {
-        if (player?.pos) {
-            player.pos.x = checkpoint.spawn.x;
-            player.pos.y = checkpoint.spawn.y;
-        }
-        if (runtime && typeof runtime.resetTransients === "function") {
-            runtime.resetTransients();
-        }
+    if (restored.spawn) {
+        setCheckpoint(state, restored.room, restored.spawn);
+    } else if (typeof state.set === "function") {
+        state.set("room", "current", restored.room);
     }
-    if (typeof state.set === "function") state.set("room", "current", checkpoint.room);
     return true;
 }
