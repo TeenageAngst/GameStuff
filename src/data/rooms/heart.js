@@ -5,6 +5,7 @@ import {
     createLightDirector,
 } from "../../objects.js";
 import { driveOffFinalWisp, readFlag } from "../../state.js";
+import { refillAmmo } from "../../systems/resources.js";
 import { TEXTS } from "../../texts.js";
 
 const RECEPTOR_ANGLES = [200, 240, 280].map((degrees) => degrees * Math.PI / 180);
@@ -31,6 +32,17 @@ export const heartRoom = {
         const { W, H, createDoor, lighting, state, player, ui } = ctx;
         const objects = [];
 
+        // Each heart-room instance gets one explicit recovery action.
+        // Restoration itself does not call this callback, so saved lamps never
+        // refill ammo merely because the room was rebuilt.
+        let recoveryUsed = false;
+        const recoverAmmo = () => {
+            if (recoveryUsed) return false;
+            const recovered = refillAmmo(state);
+            if (recovered) recoveryUsed = true;
+            return recovered;
+        };
+
         const lamp = createHeartLamp(
             k,
             "heart.lamp.heart",
@@ -38,7 +50,8 @@ export const heartRoom = {
             lighting,
             [255, 80, 80],
             state,
-            ui
+            ui,
+            { recoverAmmo }
         );
         objects.push(lamp);
 
@@ -55,7 +68,7 @@ export const heartRoom = {
         const housing = directorObjects[0];
         const director = housing.director;
         // The housing surrounds the lamp and is also interactable. Route its
-        // E interaction to the Heart Lamp rather than leaving a dead prompt.
+        // E interaction to the Heart Lamp, which owns recovery and endings.
         housing.interact = () => lamp.interact();
 
         const center = lampCenter(lamp);

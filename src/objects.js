@@ -96,7 +96,7 @@ export function createLight(k, id, pos, lighting, color, state) {
 
 // The Heart Lamp has a special interaction: it cannot be used as an ordinary
 // toggle. Its director can still control the lamp's light through setLightOn.
-export function createHeartLamp(k, id, pos, lighting, color, state, ui) {
+export function createHeartLamp(k, id, pos, lighting, color, state, ui, options = {}) {
     const lamp = createLight(k, id, pos, lighting, color, state);
     lamp.directToggle = false;
     if (!lamp.lightOn) {
@@ -113,8 +113,16 @@ export function createHeartLamp(k, id, pos, lighting, color, state, ui) {
         return true;
     };
     lamp.chooseEnding = choose;
+    if (typeof options.recoverAmmo === "function") {
+        lamp.recoverAmmo = options.recoverAmmo;
+    }
     lamp.interact = () => {
-        if (!readFlag(state, "heart", "wispDrivenOff")) return showLocked();
+        if (!readFlag(state, "heart", "wispDrivenOff")) {
+            // Recovery is an explicit player action, never part of restoring
+            // a saved lamp during room reconstruction.
+            lamp.recoverAmmo?.();
+            return showLocked();
+        }
         if (typeof ui?.showChoices === "function") {
             ui.showChoices(
                 TEXTS["heart.lamp.choice"],
