@@ -63,22 +63,30 @@ module.exports = {
     assert.equal(await page.evaluate(() => window.player.equipped), 'Aperture');
     console.log('PASS: Q before pickup is a no-op');
 
-    const pickup = await page.evaluate(() => {
+    // Use the real E-key interaction path for the pickup assertion.
+    await page.evaluate(() => {
       const item = window.k.get('mirror.item.prism').find((object) => object.exists());
       if (!item) throw new Error('Prism pickup missing');
-      const result = item.interact();
-      return {
-        result,
-        hasPrism: window.player.hasPrism,
-        equipped: window.player.equipped,
-        storedHasPrism: window.gameState.get('player', 'hasPrism', false),
-        storedEquipped: window.gameState.get('player', 'equipped'),
-        hud: document.querySelector('#hud-item-name').textContent,
-        exists: item.exists(),
-      };
+      window.__prismPickup = item;
+      window.player.pos.x = item.pos.x;
+      window.player.pos.y = item.pos.y;
     });
+    await page.waitForFunction(() =>
+      window.player.isColliding(window.__prismPickup),
+    null, { timeout: 5000 });
+    await page.keyboard.press('e');
+    await page.waitForFunction(() =>
+      window.player.hasPrism && window.player.equipped === 'Prism',
+    null, { timeout: 2000 });
+    const pickup = await page.evaluate(() => ({
+      hasPrism: window.player.hasPrism,
+      equipped: window.player.equipped,
+      storedHasPrism: window.gameState.get('player', 'hasPrism', false),
+      storedEquipped: window.gameState.get('player', 'equipped'),
+      hud: document.querySelector('#hud-item-name').textContent,
+      exists: window.__prismPickup.exists(),
+    }));
     assert.deepEqual(pickup, {
-      result: true,
       hasPrism: true,
       equipped: 'Prism',
       storedHasPrism: true,
@@ -86,7 +94,7 @@ module.exports = {
       hud: 'Prism',
       exists: false,
     });
-    console.log('PASS: pickup equips Prism and updates the HUD');
+    console.log('PASS: real E-key pickup equips Prism and updates the HUD');
 
     await pressQ(page, 'Aperture');
     assert.equal(await page.evaluate(() =>
@@ -123,6 +131,7 @@ module.exports = {
         .find((object) => object.exists());
       const housing = window.k.get('mirror.director.main')[0];
       const lamp = window.k.get('mirror.light.main')[0];
+      lamp.setLightOn(true, { checkpoint: false });
       const angle = housing.director.angle;
       const result = socket.interact();
       return {
@@ -142,27 +151,60 @@ module.exports = {
     assertAngles(deployed.targets, deployed.angle);
     assert.deepEqual(deployed.lightingTargets, deployed.targets);
     assert.equal(deployed.registrations, 1);
-    console.log('PASS: Prism deployment creates two lighting targets at ±20° with one registration');
+    await page.waitForFunction(() => {
+      const housing = window.k.get('mirror.director.main')[0];
+      const lamp = window.k.get('mirror.light.main')[0];
+      const masks = lamp._splitStaticCanvases;
+      return lamp.intensity > 0 && lamp._splitCompositeCanvas &&
+        Array.isArray(masks) && masks.length === 2 &&
+        masks.every((mask) => mask && mask.width > 0 && mask.height > 0) &&
+        housing.beamTargets.length === 2;
+    }, null, { timeout: 5000 });
+    const maskState = await page.evaluate(() => {
+      const housing = window.k.get('mirror.director.main')[0];
+      const lamp = window.k.get('mirror.light.main')[0];
+      const masks = lamp._splitStaticCanvases || [];
+      return {
+        composite: Boolean(lamp._splitCompositeCanvas),
+        masks: masks.length,
+        initialized: masks.length === 2 && masks.every((mask) =>
+          mask && mask.width > 0 && mask.height > 0),
+        targets: housing.beamTargets.length,
+        intensity: lamp.intensity,
+      };
+    });
+    assert.equal(maskState.composite, true);
+    assert.equal(maskState.masks, 2);
+    assert.equal(maskState.initialized, true);
+    assert.equal(maskState.targets, 2);
+    assert(maskState.intensity > 0);
+    console.log('PASS: deployed Prism initializes two split masks with one light registration');
 
     const toggledOff = await page.evaluate(() => {
       const socket = window.k.get('mirror.director.main.prismSocket')
         .find((object) => object.exists());
       const housing = window.k.get('mirror.director.main')[0];
+      const lamp = window.k.get('mirror.light.main')[0];
       const result = socket.interact();
       return {
         result,
+        angle: housing.director.angle,
         deployed: window.player.prismDeployed,
         socketDeployed: socket.deployed,
-        targets: housing.beamTargets.length,
+        beamAngles: [...housing.director.beamAngles],
+        targets: housing.beamTargets.map((target) => target.angle),
+        lightingTargets: window.lighting.getBeamTargets(lamp)
+          .map((target) => target.angle),
       };
     });
-    assert.deepEqual(toggledOff, {
-      result: true,
-      deployed: false,
-      socketDeployed: false,
-      targets: 1,
-    });
-    console.log('PASS: socket toggle-off returns to one beam');
+    assert.equal(toggledOff.result, true);
+    assert.equal(toggledOff.deployed, false);
+    assert.equal(toggledOff.socketDeployed, false);
+    assert.deepEqual(toggledOff.beamAngles, [toggledOff.angle]);
+    assert.equal(toggledOff.targets.length, 1);
+    assert.equal(toggledOff.targets[0], toggledOff.angle);
+    assert.deepEqual(toggledOff.lightingTargets, toggledOff.targets);
+    console.log('PASS: socket toggle-off restores one beam');
 
     const rotatedSetup = await page.evaluate(() => {
       const socket = window.k.get('mirror.director.main.prismSocket')
@@ -177,9 +219,6 @@ module.exports = {
       return { angle: housing.director.angle };
     });
     assert.equal(await page.evaluate(() => window.player.prismDeployed), true);
-    await page.waitForFunction(() =>
-      window.player.isColliding(window.__prismHandle),
-    null, { timeout: 5000 });
     await page.waitForFunction((before) => {
       const housing = window.k.get('mirror.director.main')[0];
       return Math.abs(housing.director.angle - before) > 0.0001;
@@ -238,8 +277,38 @@ module.exports = {
       oldLampExists: false,
       oldTargets: 0,
     });
-    assert.deepEqual(errors, [], `Browser errors: ${errors.join(' | ')}`);
     console.log('PASS: leaving mirror removes objects, directors, lights, and beam targets');
+
+    // Prism state persists, but the tutorial director must remain opt-out.
+    await page.evaluate(() => {
+      window.gameState.set('player', 'prismDeployed', true);
+      window.k.get('main.door.south')[0].interact();
+    });
+    await waitForRoom(page, 'empty');
+    const emptyScope = await page.evaluate(() => {
+      const housing = window.k.get('empty.director.main')[0];
+      return {
+        sockets: window.k.get('prismSocket').filter((object) =>
+          object.exists() && object.tags.includes('room:empty')).length,
+        prismSocketProperty: Boolean(housing.prismSocket),
+        socket: housing.socket ?? null,
+        prismEnabled: housing.director.prismEnabled,
+        deployed: housing.director.prismDeployed,
+        angles: housing.director.beamAngles.length,
+        targets: housing.beamTargets.length,
+      };
+    });
+    assert.deepEqual(emptyScope, {
+      sockets: 0,
+      prismSocketProperty: false,
+      socket: null,
+      prismEnabled: false,
+      deployed: false,
+      angles: 1,
+      targets: 1,
+    });
+    console.log('PASS: empty director has no prism socket and stays single-beam with Prism state present');
+    assert.deepEqual(errors, [], `Browser errors: ${errors.join(' | ')}`);
     console.log('ALL PRISM TESTS PASSED');
   },
 };
