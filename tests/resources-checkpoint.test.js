@@ -33,9 +33,9 @@ async function enterHallway(page) {
   await transition(page, 'main.door.east', 'hallway1');
 }
 
-async function shadowCollisions(page) {
-  return page.evaluate(() => k.get('shadowCaster')
-    .filter((object) => object.exists() && player.isColliding(object))
+async function areaCollisions(page) {
+  return page.evaluate(() => k.get('area')
+    .filter((object) => object.exists() && object !== player && player.isColliding(object))
     .map((object) => object.tags));
 }
 
@@ -182,7 +182,7 @@ module.exports = {
     assert.equal(entryRewind.health, 6);
     assert(entryRewind.ammo >= 1);
     assert(entryRewind.power >= 50);
-    assert.deepEqual(await shadowCollisions(page), []);
+    assert.deepEqual(await areaCollisions(page), []);
     console.log('PASS: room-entry checkpoint rewind restores the arrival spawn');
 
     // Inject an unsafe checkpoint directly instead of putting the player in
@@ -212,7 +212,7 @@ module.exports = {
     assert.equal(unsafe.y, unsafe.fallback[1]);
     assert.deepEqual(unsafe.spawn, { x: unsafe.fallback[0], y: unsafe.fallback[1] });
     await sleep(100);
-    assert.deepEqual(await shadowCollisions(page), []);
+    assert.deepEqual(await areaCollisions(page), []);
     console.log('PASS: unsafe checkpoint rewind falls back without piston/wall collisions');
 
     assert.deepEqual(errors, []);
