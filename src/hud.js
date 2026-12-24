@@ -1,15 +1,6 @@
-export function createHud(k) {
-    // Mock state — no game system reads or writes this yet. The panel
-    // exists so the look and feel can be iterated on (UI/UX work) before
-    // health / ammo / equipment / magic are real game systems.
-    const HP_PIPS = 10;
-
-    const state = {
-        health: { current: 7, max: 10 },
-        ammo: 12,
-        item: null, // an item name (string), or null when nothing equipped
-        power: { current: 60, max: 100 },
-    };
+export function createHud(k, gameState) {
+    const HP_PIPS = 6;
+    const POWER_MAX = 100;
 
     const panel = document.createElement("div");
     panel.id = "hud";
@@ -55,26 +46,28 @@ export function createHud(k) {
     function render() {
         // Health: light pips bottom-up by fraction. DOM order is
         // top-to-bottom, so the lit pips are the last `lit` in the column.
-        const h = state.health;
-        const lit = Math.round((h.current / h.max) * HP_PIPS);
+        const health = gameState.get("player", "health", HP_PIPS);
+        const lit = Math.round((health / HP_PIPS) * HP_PIPS);
         hpPips.forEach((pip, i) => pip.classList.toggle("lit", i >= HP_PIPS - lit));
 
         // Ammo: one bullet per round.
+        const ammo = gameState.get("player", "ammo", 3);
         ammoPipsEl.innerHTML = "";
-        for (let i = 0; i < state.ammo; i++) {
+        for (let i = 0; i < ammo; i++) {
             const b = document.createElement("div");
             b.className = "hud-bullet";
             ammoPipsEl.appendChild(b);
         }
 
         // Equipped item.
+        const equipped = gameState.get("player", "equipped", "Aperture");
         const slot = document.getElementById("hud-slot");
         const icon = document.getElementById("hud-slot-icon");
         const nameEl = document.getElementById("hud-item-name");
-        if (state.item) {
+        if (equipped) {
             slot.classList.add("filled");
             icon.style.display = "block";
-            nameEl.textContent = state.item;
+            nameEl.textContent = equipped;
         } else {
             slot.classList.remove("filled");
             icon.style.display = "none";
@@ -82,32 +75,13 @@ export function createHud(k) {
         }
 
         // Power: vertical fill height by fraction.
-        const p = state.power;
+        const power = gameState.get("player", "power", POWER_MAX);
         document.getElementById("hud-power-fill").style.height =
-            `${(p.current / p.max) * 100}%`;
+            `${(power / POWER_MAX) * 100}%`;
     }
 
+    gameState.subscribe(render);
     render();
 
-    return {
-        state,
-        setHealth: (current, max) => {
-            state.health.current = current;
-            if (max !== undefined) state.health.max = max;
-            render();
-        },
-        setAmmo: (n) => {
-            state.ammo = n;
-            render();
-        },
-        setItem: (name) => {
-            state.item = name || null;
-            render();
-        },
-        setPower: (current, max) => {
-            state.power.current = current;
-            if (max !== undefined) state.power.max = max;
-            render();
-        },
-    };
+    return { render };
 }

@@ -21,9 +21,21 @@ window.k = k;
 const gameState = createGameState();
 window.gameState = gameState;
 
-// HUD side panel: a DOM element left of the canvas, driven by mock state.
-// No game system reads it yet; exposed for playtesting and future tests.
-const hud = createHud(k);
+const playerDefaults = {
+    health: 6,
+    ammo: 3,
+    power: 100,
+    equipped: "Aperture",
+};
+for (const [key, value] of Object.entries(playerDefaults)) {
+    if (gameState.get("player", key) === undefined) {
+        gameState.set("player", key, value);
+    }
+}
+
+// HUD side panel: a DOM element left of the canvas, driven by player state.
+// Exposed for playtesting and future tests.
+const hud = createHud(k, gameState);
 window.hud = hud;
 
 // Draws a 32x32 directional player sprite on an offscreen canvas and
