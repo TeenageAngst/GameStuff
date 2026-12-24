@@ -13,6 +13,70 @@ const PLAYER_STATE_DEFAULTS = {
     prismDeployed: false,
 };
 
+const SKIP_PERSISTENT = Symbol("skip-persistent");
+
+function isPlainObject(value) {
+    if (!value || typeof value !== "object") return false;
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+}
+
+// GameState values are expected to be small, JSON-safe persistent values.
+// Clone them at the storage boundary so snapshots cannot retain live Kaplay
+// objects (or let a caller mutate the live store through a snapshot).
+function clonePersistent(value, seen = new Set()) {
+    if (value === null || typeof value === "string" || typeof value === "boolean") {
+        return value;
+    }
+    if (typeof value === "number") {
+        return Number.isFinite(value) ? value : SKIP_PERSISTENT;
+    }
+    if (!value || typeof value !== "object" || seen.has(value)) return SKIP_PERSISTENT;
+
+    const prototype = Object.getPrototypeOf(value);
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+        return SKIP_PERSISTENT;
+    }
+    // Runtime objects commonly have methods even when their prototype is a
+    // plain object. Reject those rather than serializing partial engine state.
+    if (!Array.isArray(value) && Object.values(value).some((entry) => typeof entry === "function")) {
+        return SKIP_PERSISTENT;
+    }
+
+    seen.add(value);
+    let cloned;
+    if (Array.isArray(value)) {
+        cloned = [];
+        for (const entry of value) {
+            const item = clonePersistent(entry, seen);
+            if (item === SKIP_PERSISTENT) {
+                seen.delete(value);
+                return SKIP_PERSISTENT;
+            }
+            cloned.push(item);
+        }
+    } else {
+        cloned = {};
+        for (const [key, entry] of Object.entries(value)) {
+            const item = clonePersistent(entry, seen);
+            if (item !== SKIP_PERSISTENT) cloned[key] = item;
+        }
+    }
+    seen.delete(value);
+    return cloned;
+}
+
+function clampPlayerValue(id, key, value) {
+    if (id !== "player") return value;
+    const limits = PLAYER_STAT_LIMITS.get(key);
+    if (!limits) return value;
+    const [min, max] = limits;
+    const numericValue = Number(value);
+    return Number.isNaN(numericValue)
+        ? min
+        : Math.min(max, Math.max(min, numericValue));
+}
+
 // Read a persistent flag without requiring a concrete GameState instance.
 export function readFlag(state, id, key) {
     return Boolean(
@@ -33,9 +97,14 @@ export function bindPlayerState(state, player) {
     if (state && typeof state.subscribe === "function" && player._prismStateOwner !== state) {
         player._prismStateOwner = state;
         state.subscribe((id, key, value) => {
-            if (id === "player" && Object.prototype.hasOwnProperty.call(PLAYER_STATE_DEFAULTS, key)) {
-                player[key] = value;
+            if (id !== "player") return;
+            if (value === undefined) {
+                if (Object.prototype.hasOwnProperty.call(PLAYER_STATE_DEFAULTS, key)) {
+                    player[key] = PLAYER_STATE_DEFAULTS[key];
+                }
+                return;
             }
+            player[key] = value;
         });
     }
     return player;
@@ -108,8 +177,14 @@ export function chooseEnding(state, choice) {
 }
 
 export function createGameState() {
-    const objects = new Map();
+    let objects = new Map();
     const listeners = new Set();
+
+    function notify(id, key, value) {
+        for (const listener of listeners) {
+            listener(id, key, value);
+        }
+    }
 
     return {
         get(id, key, fallback) {
@@ -117,31 +192,66 @@ export function createGameState() {
             return values && values.has(key) ? values.get(key) : fallback;
         },
         set(id, key, value) {
-            if (id === "player") {
-                const limits = PLAYER_STAT_LIMITS.get(key);
-                if (limits) {
-                    const [min, max] = limits;
-                    const numericValue = Number(value);
-                    value = Number.isNaN(numericValue)
-                        ? min
-                        : Math.min(max, Math.max(min, numericValue));
-                }
-            }
+            value = clampPlayerValue(id, key, value);
             let values = objects.get(id);
             if (!values) {
                 values = new Map();
                 objects.set(id, values);
             }
             values.set(key, value);
-            for (const listener of listeners) {
-                listener(id, key, value);
-            }
+            notify(id, key, value);
         },
         subscribe(listener) {
             listeners.add(listener);
             return () => {
                 listeners.delete(listener);
             };
+        },
+        snapshot() {
+            const snapshot = {};
+            for (const [id, values] of objects) {
+                const bucket = {};
+                for (const [key, value] of values) {
+                    const cloned = clonePersistent(value);
+                    if (cloned !== SKIP_PERSISTENT) bucket[key] = cloned;
+                }
+                if (Object.keys(bucket).length > 0) snapshot[id] = bucket;
+            }
+            return snapshot;
+        },
+        restore(snapshot) {
+            if (!isPlainObject(snapshot)) return false;
+            const restored = new Map();
+            for (const [id, bucket] of Object.entries(snapshot)) {
+                if (!id || !isPlainObject(bucket)) return false;
+                const values = new Map();
+                for (const [key, value] of Object.entries(bucket)) {
+                    const cloned = clonePersistent(value);
+                    if (cloned === SKIP_PERSISTENT) return false;
+                    values.set(key, clampPlayerValue(id, key, cloned));
+                }
+                restored.set(id, values);
+            }
+
+            const previous = objects;
+            objects = restored;
+            // Replace rather than merge so flags absent from a save do not
+            // leak back into the continued run. Notify after the complete
+            // replacement, giving subscribers a consistent snapshot.
+            for (const [id, values] of previous) {
+                for (const key of values.keys()) {
+                    if (objects.get(id)?.has(key)) continue;
+                    const fallback = id === "player" &&
+                        Object.prototype.hasOwnProperty.call(PLAYER_STATE_DEFAULTS, key)
+                        ? PLAYER_STATE_DEFAULTS[key]
+                        : undefined;
+                    notify(id, key, fallback);
+                }
+            }
+            for (const [id, values] of objects) {
+                for (const [key, value] of values) notify(id, key, value);
+            }
+            return true;
         },
     };
 }

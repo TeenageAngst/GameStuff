@@ -1,6 +1,6 @@
 import { createNarrative, createLight, createStat, createLightDirector, createLightSwitch, createEnemy, createGem } from './objects.js';
 import { TEXTS } from './texts.js';
-import { bindResources, setCheckpoint, updateLightRecovery } from './systems/resources.js';
+import { bindResources, getCheckpoint, setCheckpoint, updateLightRecovery } from './systems/resources.js';
 import { getObjective } from './systems/objective.js';
 import { hasBothSeals } from './systems/progression.js';
 import mirrorRoom from './data/rooms/mirror.js';
@@ -729,7 +729,7 @@ export function createRooms(k, player, lighting, ui, state) {
     // Build the target beside the current room and validate before destroying
     // anything. On failure only preview objects are removed, leaving the
     // current room and its transient objects alive.
-    function rewindTo(roomId, spawn) {
+    function rewindTo(roomId, spawn, recordCheckpoint = true) {
         const target = ROOMS[roomId] ? roomId : ROOM_IDS.MAIN;
         const previousRoom = currentRoom;
         const previousObjects = roomObjects;
@@ -765,8 +765,11 @@ export function createRooms(k, player, lighting, ui, state) {
         player.pos.x = restoredSpawn.x;
         player.pos.y = restoredSpawn.y;
         resetPlayerMotion();
-        setCheckpoint(state, target, restoredSpawn);
-        state?.set("room", "current", target);
+        if (recordCheckpoint) {
+            setCheckpoint(state, target, restoredSpawn);
+        } else {
+            state?.set("room", "current", target);
+        }
         return { room: target, spawn: restoredSpawn };
     }
 
@@ -837,12 +840,29 @@ export function createRooms(k, player, lighting, ui, state) {
         }
     });
 
-    // Start in the main room.
-    buildRoom(ROOM_IDS.MAIN);
-    currentRoom = ROOM_IDS.MAIN;
-    // Preserve the room-state representation without creating a checkpoint.
-    state?.set("room", "current", currentRoom);
-    lighting.setDarkness(ROOMS[ROOM_IDS.MAIN].darkness);
+    // A restored checkpoint selects the initial room. In particular, do not
+    // call setCheckpoint() here: reconstruction must not replace the saved
+    // room/spawn while rebuilding transient room entities.
+    const savedCheckpoint = getCheckpoint(state);
+    const hasSavedRoom = savedCheckpoint && typeof savedCheckpoint.room === "string" &&
+        Object.prototype.hasOwnProperty.call(ROOMS, savedCheckpoint.room);
+    const initialRoom = hasSavedRoom ? savedCheckpoint.room : ROOM_IDS.MAIN;
+    buildRoom(initialRoom);
+    currentRoom = initialRoom;
+    lighting.setDarkness(ROOMS[initialRoom].darkness);
+
+    if (hasSavedRoom) {
+        const restoredSpawn = placePlayerAt(initialRoom, savedCheckpoint.spawn);
+        if (!restoredSpawn) {
+            // Keep Continue playable if a saved position is no longer safe;
+            // the persistent checkpoint itself remains untouched.
+            placePlayerAt(initialRoom, getDefaultSpawn(initialRoom));
+        }
+    } else {
+        // Preserve the existing new-game room-state representation without
+        // creating a checkpoint.
+        state?.set("room", "current", currentRoom);
+    }
 
     const rooms = {
         get currentRoom() {

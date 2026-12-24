@@ -4,8 +4,9 @@ import { createUI } from './src/ui.js';
 import { createNarrative, createLight, createStat, createLightDirector, createLightSwitch, createPrismPickup, createPrismSocket, makeGemStrip } from './src/objects.js';
 import { createBackground } from './src/background.js';
 import { createLighting } from './src/lighting.js';
-import { createRooms, ROOM_IDS } from './src/rooms.js';
+import { createRooms, ROOMS, ROOM_IDS } from './src/rooms.js';
 import { createGameState } from './src/state.js';
+import { createSaveStore } from './src/save.js';
 import { createHud } from './src/hud.js';
 import { TEXTS } from './src/texts.js';
 import { damagePlayer, rewindPlayer, shadowStep, useFlare } from './src/systems/resources.js';
@@ -22,6 +23,13 @@ window.k = k;
 const gameState = createGameState();
 window.gameState = gameState;
 
+const saveStore = createSaveStore();
+let rooms = null;
+let player = null;
+let applyingSnapshot = false;
+let saveSubscription = null;
+window.saveStore = saveStore;
+
 const playerDefaults = {
     health: 6,
     ammo: 3,
@@ -33,6 +41,111 @@ for (const [key, value] of Object.entries(playerDefaults)) {
         gameState.set("player", key, value);
     }
 }
+
+const playerLiveDefaults = {
+    ...playerDefaults,
+    speed: 200,
+    hasPrism: false,
+    prismDeployed: false,
+};
+
+function applyPlayerDefaults() {
+    for (const [key, value] of Object.entries(playerDefaults)) {
+        if (gameState.get("player", key) === undefined) {
+            gameState.set("player", key, value);
+        }
+    }
+}
+
+function syncPlayerFromState() {
+    if (!player) return;
+    for (const [key, fallback] of Object.entries(playerLiveDefaults)) {
+        player[key] = gameState.get("player", key, fallback);
+    }
+}
+
+function saveGame() {
+    return saveStore.save(gameState);
+}
+
+function restoreSnapshot(snapshot) {
+    applyingSnapshot = true;
+    try {
+        return gameState.restore(snapshot);
+    } finally {
+        applyingSnapshot = false;
+    }
+}
+
+// The title/pause UI in the next task can call these small composition-root
+// APIs without taking ownership of persistence or room lifecycle.
+function continueGame() {
+    const snapshot = saveStore.load();
+    if (!snapshot || !restoreSnapshot(snapshot)) return false;
+    applyPlayerDefaults();
+    syncPlayerFromState();
+
+    if (player && rooms) {
+        const checkpointRoom = gameState.get("checkpoint", "room", null);
+        const checkpointSpawn = gameState.get("checkpoint", "spawn", null);
+        const hasCheckpointRoom = typeof checkpointRoom === "string" &&
+            Object.prototype.hasOwnProperty.call(ROOMS, checkpointRoom);
+        const target = hasCheckpointRoom ? checkpointRoom : ROOM_IDS.MAIN;
+        const spawn = hasCheckpointRoom && checkpointSpawn
+            ? checkpointSpawn
+            : rooms.getDefaultSpawn(target);
+        // rewindTo rebuilds only persistent room state and fresh transient
+        // entities; it never serializes or revives the old room's enemies.
+        if (!rooms.rewindTo(target, spawn)) return false;
+        syncPlayerFromState();
+    }
+    return true;
+}
+
+function newGame() {
+    saveStore.clear();
+    applyingSnapshot = true;
+    let rewound = true;
+    try {
+        gameState.restore({});
+        applyPlayerDefaults();
+        syncPlayerFromState();
+        if (player && rooms) {
+            rewound = Boolean(rooms.rewindTo(
+                ROOM_IDS.MAIN,
+                rooms.getDefaultSpawn(ROOM_IDS.MAIN),
+                false
+            ));
+            syncPlayerFromState();
+        }
+    } finally {
+        applyingSnapshot = false;
+    }
+    // Room reconstruction can emit checkpoint writes; reset must leave no
+    // save behind so the next reload offers a clean New Game.
+    saveStore.clear();
+    return rewound;
+}
+
+function installSaveHooks() {
+    if (saveSubscription) return;
+    saveSubscription = gameState.subscribe((id, key) => {
+        if (applyingSnapshot) return;
+        const roomTransition = id === "room" && key === "current";
+        const checkpoint = id === "checkpoint";
+        const lamp = key === "lightOn" || key === "nubOn";
+        const seal = key === "memorySeal";
+        const ammoRecovery = id === "player" && key === "ammo";
+        if (roomTransition || checkpoint || lamp || seal || ammoRecovery) {
+            saveGame();
+        }
+    });
+}
+
+window.saveGame = saveGame;
+window.continueGame = continueGame;
+window.newGame = newGame;
+window.resetGame = newGame;
 
 // HUD side panel: a DOM element left of the canvas, driven by player state.
 // Exposed for playtesting and future tests.
@@ -95,8 +208,9 @@ k.loadSprite("gem-red", makeGemStrip([230, 40, 40], GEM_FRAMES), { sliceX: GEM_F
 k.onLoad(() => {
     const ui = createUI(k);
     window.ui = ui;
-    const player = createPlayer(k, gameState);
+    player = createPlayer(k, gameState);
     window.player = player;
+    syncPlayerFromState();
     setupInteraction(k, player);
 
     createBackground(k, player);
@@ -122,8 +236,9 @@ k.onLoad(() => {
 
     // Room manager: builds rooms from the data-driven registry and
     // handles door transitions.
-    const rooms = createRooms(k, player, lighting, ui, gameState);
+    rooms = createRooms(k, player, lighting, ui, gameState);
     window.rooms = rooms;
+    installSaveHooks();
     window.resources = {
         useFlare: () => useFlare(gameState),
         shadowStep: () => shadowStep(gameState, player),
