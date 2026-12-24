@@ -53,12 +53,34 @@ async function waitForRoom(page, target) {
   assert.equal(state.transitioning, false);
 }
 
-async function openAndWait(page, doorId, target) {
+async function assertArrivalTextsRegistered(page) {
+  const ids = [
+    'main.door.north', 'mirror.door.south', 'mirror.door.north',
+    'stair.door.south', 'stair.door.north', 'heart.door.south',
+  ];
+  const missing = await page.evaluate(async (doorIds) => {
+    const { TEXTS } = await import('/src/texts.js');
+    return doorIds.filter((id) =>
+      typeof TEXTS[id] !== 'string' || TEXTS[id].length === 0);
+  }, ids);
+  assert.deepEqual(missing, []);
+}
+
+async function assertArrivalMessage(page, expected) {
+  await page.waitForFunction((message) => {
+    const ui = window.ui;
+    return ui && ui.text.text === message &&
+      ui.text.opacity === 1 && ui.msgBox.opacity === 1;
+  }, expected, { timeout: 2000 });
+}
+
+async function openAndWait(page, doorId, target, expectedMessage) {
   const result = await interactDoor(page, doorId);
   assert.equal(result.result, true);
   assert.equal(result.opened, true);
   assert.equal(result.savedOpened, true);
   await waitForRoom(page, target);
+  if (expectedMessage) await assertArrivalMessage(page, expectedMessage);
 }
 
 module.exports = {
@@ -67,6 +89,7 @@ module.exports = {
     page.on('pageerror', (error) => errors.push(error.message));
 
     await loadGame(page);
+    await assertArrivalTextsRegistered(page);
 
     await assertLocked(page, false, false);
     await assertLocked(page, true, false);
@@ -79,14 +102,31 @@ module.exports = {
     assert.equal(unlocked.opened, true);
     assert.equal(unlocked.savedOpened, true);
     await waitForRoom(page, 'mirror');
-    console.log('PASS: two memory seals open the mirror door and enter mirror');
+    await assertArrivalMessage(page, 'A mirror room waits ahead.');
+    console.log('PASS: two memory seals open the mirror door and display its arrival text');
 
-    await openAndWait(page, 'mirror.door.north', 'stair');
-    await openAndWait(page, 'stair.door.north', 'heart');
+    // Returning reconstructs main and its door from persistent state.
+    await openAndWait(page, 'mirror.door.south', 'main', 'Back to the front room.');
+    await setSeals(page, false, true);
+    const reopened = await interactDoor(page, 'main.door.north');
+    assert.equal(reopened.result, true);
+    assert.equal(reopened.opened, true);
+    assert.equal(reopened.savedOpened, true);
+    await waitForRoom(page, 'mirror');
+    await assertArrivalMessage(page, 'A mirror room waits ahead.');
+    console.log('PASS: opened door survives reconstruction and permits transition after canOpen becomes false');
+
+    await openAndWait(page, 'mirror.door.north', 'stair', 'A dark stair waits ahead.');
+    await openAndWait(page, 'stair.door.north', 'heart', 'The Heart Lamp waits ahead.');
     const heartLamp = await page.evaluate(() =>
       window.k.get('heart.lamp.heart').some((object) => object.exists()));
     assert.equal(heartLamp, true);
     console.log('PASS: mirror -> stair -> heart route completes with transitions false');
+
+    // Exercise the remaining new return-door arrival messages as well.
+    await openAndWait(page, 'heart.door.south', 'stair', 'Back up the dark stair.');
+    await openAndWait(page, 'stair.door.south', 'mirror', 'Back to the mirror room.');
+    console.log('PASS: all new door arrival messages are registered and displayed');
 
     assert.deepEqual(errors, [], `Browser errors: ${errors.join(' | ')}`);
     console.log('ALL CONTENT PROGRESSION TESTS PASSED');
