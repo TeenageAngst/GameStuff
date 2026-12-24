@@ -399,22 +399,32 @@ export function createRooms(k, player, lighting, ui, state) {
         if (typeof obj.destroy === "function") obj.destroy();
     }
 
-    function destroyRoom() {
-        const roomObjectSet = new Set(roomObjects);
-        for (const obj of roomObjects) destroyObject(obj);
+    function destroyObjects(objects) {
+        for (const obj of objects) destroyObject(obj);
+    }
 
-        // Flares and future projectiles are transient even though they are
-        // created outside the room builder. Include any stray enemies too;
-        // their update handlers cancel on the next frame after destruction.
-        const transient = new Set([
+    function transientObjects() {
+        return new Set([
             ...k.get("transient"),
             ...k.get("projectile"),
             ...k.get("enemy"),
         ]);
-        for (const obj of transient) {
+    }
+
+    function destroyTransientObjects(except = new Set()) {
+        // Flares and future projectiles are transient even though they are
+        // created outside the room builder. Include any stray enemies too;
+        // their update handlers cancel on the next frame after destruction.
+        for (const obj of transientObjects()) {
             const active = typeof obj.exists === "function" ? obj.exists() : true;
-            if (!roomObjectSet.has(obj) && active) destroyObject(obj);
+            if (!except.has(obj) && active) destroyObject(obj);
         }
+    }
+
+    function destroyRoom() {
+        const objects = roomObjects;
+        destroyObjects(objects);
+        destroyTransientObjects(new Set(objects));
         roomObjects = [];
     }
 
@@ -494,9 +504,12 @@ export function createRooms(k, player, lighting, ui, state) {
         for (const obj of roomObjects) {
             if (!obj || !objectActive(obj) || obj === player) continue;
             const tags = obj.tags || [];
-            const solid = (obj.area && obj.isStatic === true) || tags.includes("shadowCaster");
+            // Include every active area/collision body, including non-static
+            // pistons and bodies without a shadowCaster tag.
+            const collisionBody = obj.area || obj.body || obj.isStatic === true ||
+                tags.includes("shadowCaster");
             const enemy = tags.includes("enemy");
-            if (!solid && !enemy) continue;
+            if (!collisionBody && !enemy) continue;
             const box = objectBounds(obj);
             if (box && boundsOverlap(playerBox, box)) return false;
         }
@@ -532,34 +545,66 @@ export function createRooms(k, player, lighting, ui, state) {
         return safeSpawn;
     }
 
-    // Rewind is deliberately synchronous: the next frame sees only the
-    // checkpoint room and freshly built transient enemies/projectiles.
-    function rewindTo(roomId, spawn) {
-        const target = ROOMS[roomId] ? roomId : ROOM_IDS.MAIN;
-        transitioning = false;
-        targetRoom = null;
-        pendingMessage = null;
-        fadeTarget = 0;
-        fade.opacity = 0;
-
-        destroyRoom();
-        currentRoom = target;
-        buildRoom(target);
-        lighting.setDarkness(ROOMS[target].darkness);
-        // Validate again after the room and its moving objects are rebuilt;
-        // a saved position that was safe before death may not be safe now.
-        const restoredSpawn = placePlayerAt(target, spawn);
-        if (!restoredSpawn) {
-            player.frozen = true;
-            return null;
-        }
+    function resetPlayerMotion() {
         player.frozen = false;
         player.knockVX = 0;
         player.knockVY = 0;
         player.nextVulnAt = 0;
         player.shadowStep = null;
         player.opacity = 1;
+    }
+
+    function restoreMinimumResources() {
+        if (!state) return;
+        const health = Number(state.get("player", "health", 1));
+        const ammo = Number(state.get("player", "ammo", 3));
+        const power = Number(state.get("player", "power", 100));
+        state.set("player", "health", Math.max(1, Number.isFinite(health) ? health : 1));
+        state.set("player", "ammo", Math.max(1, Number.isFinite(ammo) ? ammo : 1));
+        state.set("player", "power", Math.max(50, Number.isFinite(power) ? power : 50));
+    }
+
+    // Build the target beside the current room and validate before destroying
+    // anything. On failure only preview objects are removed, leaving the
+    // current room and its transient objects alive.
+    function rewindTo(roomId, spawn) {
+        const target = ROOMS[roomId] ? roomId : ROOM_IDS.MAIN;
+        const previousRoom = currentRoom;
+        const previousObjects = roomObjects;
+        const previousTransient = transientObjects();
+        transitioning = false;
+        targetRoom = null;
+        pendingMessage = null;
+        fadeTarget = 0;
+        fade.opacity = 0;
+
+        buildRoom(target);
+        const restoredSpawn = resolveSpawn(target, spawn);
+        if (!restoredSpawn) {
+            const previewObjects = roomObjects;
+            destroyObjects(previewObjects);
+            for (const obj of transientObjects()) {
+                if (!previousTransient.has(obj) && objectActive(obj)) destroyObject(obj);
+            }
+            roomObjects = previousObjects;
+            currentRoom = previousRoom;
+            lighting.setDarkness(ROOMS[previousRoom].darkness);
+            restoreMinimumResources();
+            resetPlayerMotion();
+            state?.set("room", "current", previousRoom);
+            return false;
+        }
+
+        const targetObjects = roomObjects;
+        destroyObjects(previousObjects);
+        destroyTransientObjects(new Set(targetObjects));
+        currentRoom = target;
+        lighting.setDarkness(ROOMS[target].darkness);
+        player.pos.x = restoredSpawn.x;
+        player.pos.y = restoredSpawn.y;
+        resetPlayerMotion();
         setCheckpoint(state, target, restoredSpawn);
+        state?.set("room", "current", target);
         return { room: target, spawn: restoredSpawn };
     }
 

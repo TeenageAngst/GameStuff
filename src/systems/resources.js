@@ -63,6 +63,39 @@ function playerFor(state, explicitPlayer) {
     return explicitPlayer || runtimeFor(state)?.player || state?.player;
 }
 
+function hasMethods(object, names) {
+    return names.every((name) => typeof object?.[name] === "function");
+}
+
+function hasPlayerPosition(player) {
+    return normalizeSpawn(player?.pos) !== null;
+}
+
+function hasFlareRuntime(runtime, player) {
+    const lightingValid = !runtime?.lighting || hasMethods(runtime.lighting, ["register", "unregister"]);
+    return lightingValid && hasMethods(runtime?.k, [
+        "add", "circle", "scale", "pos", "color", "opacity", "z",
+        "onUpdate", "dt", "time",
+    ]) && hasPlayerPosition(player);
+}
+
+function hasPlayerRuntime(runtime, player) {
+    return hasMethods(runtime?.k, ["time", "dt"]) &&
+        hasPlayerPosition(player) && typeof player?.move === "function";
+}
+
+function hasRewindRuntime(runtime) {
+    return hasMethods(runtime?.k, [
+        "add", "get", "onUpdate", "time", "dt", "width", "height", "camPos",
+    ]) && hasPlayerPosition(runtime?.player) &&
+        typeof runtime?.player?.move === "function" &&
+        typeof runtime?.rooms?.rewindTo === "function" &&
+        hasMethods(runtime?.lighting, [
+            "setDarkness", "register", "unregister",
+            "registerShadowCaster", "unregisterShadowCaster",
+        ]);
+}
+
 function nowFor(state, player) {
     const k = runtimeFor(state)?.k;
     if (k && typeof k.time === "function") return k.time();
@@ -106,7 +139,7 @@ export function getCheckpoint(state) {
 // safe-default fallback; without that hook we do not store an unsafe spawn.
 export function checkpointLamp(state, lamp) {
     const runtime = runtimeFor(state);
-    if (!runtime) return null;
+    if (!runtime?.player || !hasPlayerPosition(runtime.player)) return null;
     const player = runtime.player;
     const room = runtime.rooms?.currentRoom ||
         (state && typeof state.get === "function"
@@ -180,14 +213,14 @@ function createFlare(runtime, player) {
 export function useFlare(state) {
     if (!state) return false;
     const runtime = runtimeFor(state);
-    if (!runtime || !runtime.k || !playerFor(state)) return false;
+    const player = playerFor(state);
+    if (!hasFlareRuntime(runtime, player)) return false;
     const ammo = Number(readStat(state, "ammo", 3));
     if (!Number.isFinite(ammo) || ammo < 1) return false;
 
     // Check before writing or creating anything: an empty flare is a true
     // no-op, including no visual burst and no subscriber notification.
     writeStat(state, "ammo", ammo - 1);
-    const player = playerFor(state);
     createFlare(runtime, player);
     return true;
 }
@@ -210,8 +243,8 @@ function dashDirection(player) {
 export function shadowStep(state, player) {
     if (!state) return false;
     const runtime = runtimeFor(state);
-    if (!runtime || !runtime.k) return false;
     const actualPlayer = playerFor(state, player);
+    if (!hasPlayerRuntime(runtime, actualPlayer)) return false;
     const power = Number(readStat(state, "power", 100));
     if (!actualPlayer || actualPlayer.frozen || !Number.isFinite(power) || power < SHADOW_STEP_COST) {
         return false;
@@ -234,7 +267,7 @@ export function damagePlayer(state, amount, source, fallbackDirection) {
     if (!state) return false;
     const runtime = runtimeFor(state);
     const player = playerFor(state);
-    if (!runtime || !runtime.k || !player) return false;
+    if (!hasPlayerRuntime(runtime, player)) return false;
     const damage = Number(amount);
     if (!Number.isFinite(damage) || damage <= 0) return false;
 
@@ -244,7 +277,20 @@ export function damagePlayer(state, amount, source, fallbackDirection) {
     const storedHealth = Number(readStat(state, "health", FULL_HEALTH));
     const health = Number.isFinite(storedHealth) ? storedHealth : FULL_HEALTH;
     const nextHealth = Math.max(0, health - damage);
-    if (nextHealth <= 0 && typeof runtime.rooms?.rewindTo !== "function") return false;
+    if (nextHealth <= 0 && !hasRewindRuntime(runtime)) return false;
+    if (nextHealth <= 0) {
+        const rewound = rewindPlayer(state);
+        if (!rewound) {
+            // A failed safe-spawn resolution must still leave a playable
+            // player with at least one health pip.
+            player.frozen = false;
+            const recoveredHealth = Number(readStat(state, "health", 1));
+            if (!Number.isFinite(recoveredHealth) || recoveredHealth < 1) {
+                writeStat(state, "health", 1);
+            }
+        }
+        return rewound;
+    }
     writeStat(state, "health", nextHealth);
 
     if (player?.pos) {
@@ -273,16 +319,24 @@ export function damagePlayer(state, amount, source, fallbackDirection) {
         player.nextVulnAt = now + DAMAGE_IFRAMES;
     }
 
-    // Lethal damage requires the bound room manager's rewind hook, checked
-    // above before any health or knockback mutation.
-    if (nextHealth <= 0) rewindPlayer(state);
     return true;
+}
+
+function restoreResources(state, fullHealth) {
+    const storedHealth = Number(readStat(state, "health", FULL_HEALTH));
+    const ammo = Number(readStat(state, "ammo", 3));
+    const power = Number(readStat(state, "power", 100));
+    writeStat(state, "health", fullHealth
+        ? FULL_HEALTH
+        : Math.max(1, Number.isFinite(storedHealth) ? storedHealth : 1));
+    writeStat(state, "ammo", Number.isFinite(ammo) ? Math.max(1, ammo) : 1);
+    writeStat(state, "power", Number.isFinite(power) ? Math.max(50, power) : 50);
 }
 
 export function rewindPlayer(state) {
     if (!state) return false;
     const runtime = runtimeFor(state);
-    if (!runtime || typeof runtime.rooms?.rewindTo !== "function") return false;
+    if (!hasRewindRuntime(runtime)) return false;
     const checkpoint = getCheckpoint(state) || (() => {
         const room = "main";
         const spawn = normalizeSpawn(runtime.rooms.getDefaultSpawn?.(room)) ||
@@ -290,29 +344,19 @@ export function rewindPlayer(state) {
         return { room, spawn };
     })();
 
-    // Let the room manager rebuild and validate the spawn first. A missing or
-    // unsafe restoration must not partially restore resources.
     const restored = runtime.rooms.rewindTo(checkpoint.room, checkpoint.spawn);
-    if (!restored) return false;
-
-    const ammo = Number(readStat(state, "ammo", 3));
-    const power = Number(readStat(state, "power", 100));
-    writeStat(state, "health", FULL_HEALTH);
-    writeStat(state, "ammo", Number.isFinite(ammo) ? Math.max(1, ammo) : 1);
-    writeStat(state, "power", Number.isFinite(power) ? Math.max(50, power) : 50);
+    restoreResources(state, Boolean(restored));
 
     const player = runtime.player;
-    if (player) {
-        player.knockVX = 0;
-        player.knockVY = 0;
-        player.nextVulnAt = 0;
-        player.shadowStep = null;
-        player.opacity = 1;
-    }
-    if (restored.spawn) {
-        setCheckpoint(state, restored.room, restored.spawn);
-    } else if (typeof state.set === "function") {
-        state.set("room", "current", restored.room);
-    }
-    return true;
+    player.frozen = false;
+    player.knockVX = 0;
+    player.knockVY = 0;
+    player.nextVulnAt = 0;
+    player.shadowStep = null;
+    player.opacity = 1;
+
+    const currentRoom = restored ? restored.room : runtime.rooms.currentRoom;
+    if (restored?.spawn) setCheckpoint(state, restored.room, restored.spawn);
+    if (typeof state.set === "function") state.set("room", "current", currentRoom);
+    return Boolean(restored);
 }
