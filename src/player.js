@@ -1,4 +1,5 @@
 import { bindResources, shadowStep, useFlare } from "./systems/resources.js";
+import { bindPlayerState, cyclePlayerTool } from "./state.js";
 
 export function createPlayer(k, state) {
     const player = k.add([
@@ -18,6 +19,7 @@ export function createPlayer(k, state) {
     ]);
 
     bindResources(state, { k, player });
+    bindPlayerState(state, player);
 
     player.onCollide("interactable", () => {
         console.log("Collision detected with interactable!");
@@ -29,7 +31,9 @@ export function createPlayer(k, state) {
     k.onKeyPress("shift", () => {
         if (state) shadowStep(state, player);
     });
-    // Q is intentionally a no-op until Prism and tool cycling are added.
+    k.onKeyPress("q", () => {
+        if (player.exists()) cyclePlayerTool(state, player);
+    });
 
     // Keep the player inside the current room's bounds.
     function clampToRoom() {

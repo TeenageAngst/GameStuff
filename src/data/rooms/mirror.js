@@ -1,17 +1,35 @@
-import { createLight } from "../../objects.js";
+import { createLight, createLightDirector, createPrismPickup } from "../../objects.js";
 
 export const mirrorRoom = {
     darkness: 0.7,
     build(k, ctx) {
-        const { W, H, createDoor, lighting, state } = ctx;
+        const { W, H, createDoor, lighting, player, state } = ctx;
         const objects = [];
 
-        objects.push(createLight(
+        const lamp = createLight(
             k,
             "mirror.light.main",
             [W / 2, H / 2],
             lighting,
             [160, 200, 255],
+            state
+        );
+        objects.push(lamp);
+
+        const prism = createPrismPickup(
+            k,
+            "mirror.item.prism",
+            [W / 2, H / 2 - 120],
+            player,
+            state
+        );
+        if (prism) objects.push(prism);
+        objects.push(...createLightDirector(
+            k,
+            "mirror.director.main",
+            lamp,
+            lighting,
+            player,
             state
         ));
 

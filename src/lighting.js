@@ -107,6 +107,52 @@ export function createLighting(k) {
         return light.lightColor || [255, 240, 200];
     }
 
+    // A director owns one light and derives its current targets from the
+    // housing angle and player deployment state. Keeping this lookup here
+    // means split beams share the existing frame update and registration.
+    function beamTargets(light) {
+        const director = light.beamDirector;
+        if (director && typeof director.getBeamTargets === "function") {
+            return director.getBeamTargets() || [];
+        }
+        const targets = typeof light.beamTargets === "function"
+            ? light.beamTargets()
+            : light.beamTargets;
+        return Array.isArray(targets) ? targets : [];
+    }
+
+    function drawBeamTargets(light, offsetX, offsetY) {
+        const targets = beamTargets(light);
+        if (targets.length === 0 || light.intensity <= 0) return;
+        const { x, y } = lightCenter(light);
+        const sx = x - offsetX;
+        const sy = y - offsetY;
+        const [cr, cg, cb] = lightColor(light);
+        gctx.globalCompositeOperation = "lighter";
+        gctx.lineCap = "round";
+        for (const target of targets) {
+            const angle = typeof target === "number" ? target : target?.angle;
+            if (!Number.isFinite(angle)) continue;
+            const length = typeof target === "object" && Number.isFinite(target.length)
+                ? target.length
+                : LIGHT_RADIUS;
+            const ex = typeof target === "object" && Number.isFinite(target.x)
+                ? target.x - offsetX
+                : sx + Math.cos(angle) * length;
+            const ey = typeof target === "object" && Number.isFinite(target.y)
+                ? target.y - offsetY
+                : sy + Math.sin(angle) * length;
+            for (const [width, alpha] of [[18, 0.16], [4, 0.55]]) {
+                gctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${alpha * light.intensity})`;
+                gctx.lineWidth = width;
+                gctx.beginPath();
+                gctx.moveTo(sx, sy);
+                gctx.lineTo(ex, ey);
+                gctx.stroke();
+            }
+        }
+    }
+
     // --- Shadow casting -------------------------------------------------
     //
     // For each light we compute a "shadow polygon" for every shadow-casting
@@ -429,6 +475,7 @@ export function createLighting(k) {
             tctx.fillRect(0, 0, W, H);
             gctx.globalCompositeOperation = "lighter";
             gctx.drawImage(temp, 0, 0);
+            drawBeamTargets(light, offsetX, offsetY);
         }
 
         // 5. Draw a small bright core above the darkness for each active light
@@ -463,6 +510,9 @@ export function createLighting(k) {
             lights.delete(light);
             light._staticCanvas = null;
             light._staticKey = null;
+        },
+        getBeamTargets(light) {
+            return beamTargets(light);
         },
         // Register a game object as a shadow caster. The object's bounding
         // box is used to compute its shadow for each active light.

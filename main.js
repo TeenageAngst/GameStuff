@@ -1,7 +1,7 @@
 import { createPlayer } from './src/player.js';
 import { setupInteraction } from './src/interaction.js';
 import { createUI } from './src/ui.js';
-import { createNarrative, createLight, createStat, createLightDirector, createLightSwitch, makeGemStrip } from './src/objects.js';
+import { createNarrative, createLight, createStat, createLightDirector, createLightSwitch, createPrismPickup, createPrismSocket, makeGemStrip } from './src/objects.js';
 import { createBackground } from './src/background.js';
 import { createLighting } from './src/lighting.js';
 import { createRooms, ROOM_IDS } from './src/rooms.js';
@@ -115,6 +115,10 @@ k.onLoad(() => {
     window.createStat = (id, pos, player) => createStat(k, id, pos, player, gameState);
     window.createLightDirector = (id, lamp) => createLightDirector(k, id, lamp, lighting, player, gameState);
     window.createLightSwitch = (id, pos, lamp) => createLightSwitch(k, id, pos, lamp, gameState);
+    window.createPrismPickup = (id, pos) => createPrismPickup(k, id, pos, player, gameState);
+    window.createPrismSocket = (id, pos, director) => createPrismSocket({
+        k, id, pos, player, state: gameState,
+    }, director);
 
     // Room manager: builds rooms from the data-driven registry and
     // handles door transitions.

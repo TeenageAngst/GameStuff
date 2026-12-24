@@ -1,5 +1,7 @@
 import { TEXTS } from './texts.js';
 import { bindResources, checkpointLamp, damagePlayer, getLampInfluence, refillAmmo } from './systems/resources.js';
+import { splitBeamAngles } from './systems/beam.js';
+import { collectPrism, getPlayerValue, togglePrismDeployment } from './state.js';
 
 // Object factory functions.
 //
@@ -148,6 +150,109 @@ export function createLightSwitch(k, id, pos, lamp, state) {
     return [plate, nub];
 }
 
+// Creates the collectible Prism. The pickup is persistent through the player
+// state, so rebuilding a room does not grant the tool a second time.
+export function createPrismPickup(k, id, pos, player, state) {
+    // Also accept a room context object for callers that keep construction
+    // dependencies together.
+    if (k && k.k && typeof k.k.add === "function") {
+        const ctx = k;
+        k = ctx.k;
+        id = ctx.id;
+        pos = ctx.pos;
+        player = ctx.player;
+        state = ctx.state;
+    }
+    if (!k || typeof k.add !== "function") return null;
+    id = id || "mirror.item.prism";
+    pos = pos || [0, 0];
+    if (getPlayerValue(state, player, "hasPrism", false)) return null;
+
+    const room = id.split('.')[0];
+    const pickup = k.add([
+        k.circle(14),
+        k.pos(pos),
+        k.anchor("center"),
+        k.color(120, 200, 255),
+        k.area(),
+        k.body({ isStatic: true }),
+        k.z(2),
+        "interactable",
+        "prismPickup",
+        id,
+        `room:${room}`,
+        {
+            interact: () => {
+                if (pickup.collected || (typeof pickup.exists === "function" && !pickup.exists())) {
+                    return false;
+                }
+                pickup.collected = true;
+                collectPrism(state, player);
+                if (typeof pickup.destroy === "function") pickup.destroy();
+                return true;
+            },
+        },
+    ]);
+    pickup.prismPickup = true;
+    return pickup;
+}
+
+// Creates the director's Prism socket. Deployment is deliberately a player
+// state change only; the director and lighting system read it dynamically.
+export function createPrismSocket(ctx, director) {
+    const hasContext = Boolean(ctx && ctx.k && typeof ctx.k.add === "function");
+    const k = hasContext ? ctx.k : ctx;
+    const directorList = Array.isArray(director) ? director : null;
+    const housing = directorList
+        ? directorList[0]
+        : director?.housing || director;
+    const controller = director?.director || housing?.director || director;
+    if (!k || typeof k.add !== "function" || !controller) return null;
+    const existingSocket = controller.socket || housing?.socket;
+    if (existingSocket && (typeof existingSocket.exists !== "function" || existingSocket.exists())) {
+        return existingSocket;
+    }
+
+    const player = (hasContext ? ctx.player : undefined) || controller.player || housing?.player;
+    const state = (hasContext ? ctx.state : undefined) || controller.state || housing?.state;
+    const tags = housing?.tags || [];
+    const directorId = controller.id || tags.find((tag) => tag.includes(".") && !tag.startsWith("room:"));
+    const id = (hasContext ? ctx.id : undefined) || `${directorId || "director"}.prismSocket`;
+    const room = id.split('.')[0];
+    const center = housing?.pos ? { x: housing.pos.x, y: housing.pos.y } : { x: 0, y: 0 };
+    const offset = controller.socketOffset || [0, 52];
+    const pos = (hasContext ? ctx.pos : undefined) || [center.x + offset[0], center.y + offset[1]];
+    const initiallyDeployed = Boolean(getPlayerValue(state, player, "prismDeployed", false));
+
+    const socket = k.add([
+        k.circle(8),
+        k.pos(pos),
+        k.anchor("center"),
+        k.color(initiallyDeployed ? 255 : 80, initiallyDeployed ? 215 : 160, initiallyDeployed ? 0 : 255),
+        k.area(),
+        k.body({ isStatic: true }),
+        "interactable",
+        "prismSocket",
+        id,
+        `room:${room}`,
+        {
+            interact: () => {
+                const equipped = getPlayerValue(state, player, "equipped", "Aperture");
+                if (equipped !== "Prism") return false;
+                const deployed = togglePrismDeployment(state, player);
+                socket.deployed = deployed;
+                socket.color = deployed ? [255, 215, 0] : [80, 160, 255];
+                return true;
+            },
+        },
+    ]);
+    socket.director = controller;
+    socket.housing = housing;
+    socket.prismSocket = true;
+    socket.deployed = initiallyDeployed;
+    return socket;
+}
+
 // Creates a light director: a small ring housing around a lamp, with a
 // single aperture the light shines through. The player pushes the housing
 // itself to spin it, sweeping the beam around the room.
@@ -282,6 +387,80 @@ export function createLightDirector(k, id, lamp, lighting, player, state) {
     }
     place();
 
+    // One director controller owns the beam description. The lamp remains the
+    // only registered light; targets are derived on demand so rotating the
+    // handle or toggling the socket cannot register duplicate lighting.
+    const director = {
+        id,
+        housing,
+        handle,
+        lamp,
+        player,
+        state,
+        socketOffset: [0, R_OUT + 18],
+        get angle() {
+            return angle;
+        },
+        set angle(value) {
+            const nextAngle = Number(value);
+            if (!Number.isFinite(nextAngle)) return;
+            angle = nextAngle;
+            state?.set(id, "angle", angle);
+            place();
+        },
+        get prismDeployed() {
+            return Boolean(getPlayerValue(state, player, "prismDeployed", false));
+        },
+        get beamAngles() {
+            return director.prismDeployed ? splitBeamAngles(angle) : [angle];
+        },
+        get beamTargets() {
+            return director.getBeamTargets();
+        },
+        getBeamTargets() {
+            if (typeof housing.exists === "function" && !housing.exists()) return [];
+            const length = 220;
+            return director.beamAngles.map((beamAngle, index) => ({
+                angle: beamAngle,
+                x: cx + Math.cos(beamAngle) * length,
+                y: cy + Math.sin(beamAngle) * length,
+                length,
+                index,
+            }));
+        },
+        updateBeamTargets() {
+            return director.getBeamTargets();
+        },
+    };
+    housing.director = director;
+    handle.director = director;
+    lamp.beamDirector = director;
+    for (const obj of [housing, lamp]) {
+        Object.defineProperty(obj, "beamAngles", {
+            configurable: true,
+            get: () => director.beamAngles,
+        });
+        Object.defineProperty(obj, "beamTargets", {
+            configurable: true,
+            get: () => director.getBeamTargets(),
+        });
+        Object.defineProperty(obj, "prismDeployed", {
+            configurable: true,
+            get: () => director.prismDeployed,
+        });
+    }
+
+    const socket = createPrismSocket({
+        k,
+        id: `${id}.prismSocket`,
+        pos: [cx, cy + R_OUT + 18],
+        player,
+        state,
+    }, director);
+    director.socket = socket;
+    housing.socket = socket;
+    handle.socket = socket;
+
     const update = k.onUpdate(() => {
         if (!housing.exists()) {
             update.cancel(); // housing is gone; stop tracking it
@@ -304,7 +483,7 @@ export function createLightDirector(k, id, lamp, lighting, player, state) {
         }
     });
 
-    return [housing, handle];
+    return socket ? [housing, handle, socket] : [housing, handle];
 }
 
 // Creates a patrolling shadow-wisp enemy. It drifts along a sinusoidal
