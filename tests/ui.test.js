@@ -25,7 +25,31 @@ module.exports = {
       fail(`Text content should be empty on load (no "[object Object]"). Got "${initial.textContent}"`);
     }
 
-    // --- Phase 2: ui.show() -> text + background appear. ---
+    // --- Phase 2: Message UI must render above default-layer door bodies. ---
+    const layers = await page.evaluate(() => {
+      const door = window.k.get('main.door.east')[0];
+      return {
+        boxZ: window.ui.msgBox.z,
+        textZ: window.ui.text.z,
+        doorZ: door ? (door.z ?? 0) : null,
+      };
+    });
+
+    if (layers.boxZ !== 90) {
+      fail(`Message box should use z=90. Got z=${layers.boxZ}`);
+    }
+    if (layers.textZ !== 91) {
+      fail(`Message text should use z=91. Got z=${layers.textZ}`);
+    }
+    if (layers.doorZ !== 0) {
+      fail(`Door body should retain the default z=0 layer. Got z=${layers.doorZ}`);
+    }
+    if (layers.textZ <= layers.doorZ) {
+      fail(`Message text z=${layers.textZ} should be above door z=${layers.doorZ}`);
+    }
+    console.log('PASS: message box/text z-order is above default-layer doors');
+
+    // --- Phase 3: ui.show() -> text + background appear. ---
     // The interaction->show wiring is covered by narrative.test.js; here we
     // exercise the show() behavior directly (the code that was fixed).
     await page.evaluate(() => {
@@ -46,7 +70,7 @@ module.exports = {
       fail(`Expected "The air feels heavy here...", got "${shown.textContent}"`);
     }
 
-    // --- Phase 3: After 5 seconds, the text and background must disappear. ---
+    // --- Phase 4: After 5 seconds, the text and background must disappear. ---
     // This locks in the fix for the "text never hides" bug (visible->opacity).
     await sleep(5500);
 
