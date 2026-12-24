@@ -52,10 +52,21 @@ async function pressE(page, id, offset) {
   await page.keyboard.press('e');
 }
 
+async function primeHeartE(page) {
+  // A previous locked message or choice prompt must not satisfy a new E assertion.
+  await page.evaluate(() => {
+    window.ui.clearChoices?.();
+    window.ui.text.text = '__heart_e_sentinel__';
+    window.ui.text.opacity = 0;
+    window.ui.msgBox.opacity = 0;
+  });
+}
+
 async function pressHeartE(page, expectation) {
   // Physics can resolve a teleported player before a single E event arrives.
   // Try valid ring positions with real E presses, and require the observable
   // result instead of calling either interaction handler directly.
+  await primeHeartE(page);
   let lastPosition;
   for (let attempt = 0; attempt < 16; attempt++) {
     lastPosition = await page.evaluate((attemptIndex) => {
@@ -113,8 +124,8 @@ async function parkPlayer(page) {
 }
 
 async function enterHeart(page, initialAmmo) {
-  // Required seals and starting ammo are fixtures. The optional narrative gem
-  // is present but deliberately untouched throughout every route.
+  // Fixture only: required memory seals and starting ammo. The optional
+  // narrative gem is present but deliberately untouched throughout every route.
   const optionalGemPresent = await page.evaluate(() =>
     window.k.get('main.narrative.air').some((object) => object.exists()));
   assert.equal(optionalGemPresent, true);
@@ -147,6 +158,16 @@ async function enterHeart(page, initialAmmo) {
       director: housing.director,
       receptors,
       socket: housing.socket,
+    };
+    // Instrument the real socket method so an E press must produce a new
+    // interaction result, including the wrong-tool false return.
+    const socket = housing.socket;
+    window.__heartSocketInteractions = [];
+    const originalInteract = socket.interact;
+    socket.interact = (...args) => {
+      const result = originalInteract.apply(socket, args);
+      window.__heartSocketInteractions.push({ result });
+      return result;
     };
     window.player.nextVulnAt = Infinity;
   });
@@ -188,14 +209,25 @@ async function pressQ(page, expected) {
   expected, { timeout: 4000 });
 }
 
-async function pressSocket(page, deployed, targets) {
+async function pressSocket(page, deployed, targets, expectedResult) {
+  const before = await page.evaluate(() => window.__heartSocketInteractions.length);
   await pressE(page, 'heart.director.heart.prismSocket');
-  await page.waitForFunction(({ expectedDeployed, expectedTargets }) => {
+  await page.waitForFunction(({
+    before: previousCount, expectedDeployed, expectedTargets, expectedResult,
+  }) => {
     const socket = window.k.get('heart.director.heart.prismSocket')[0];
-    return window.player.prismDeployed === expectedDeployed &&
+    const interactions = window.__heartSocketInteractions;
+    const latest = interactions[interactions.length - 1];
+    return interactions.length > previousCount && latest?.result === expectedResult &&
+      window.player.prismDeployed === expectedDeployed &&
       socket.deployed === expectedDeployed &&
       window.__heartFinale.director.getBeamTargets().length === expectedTargets;
-  }, { expectedDeployed: deployed, expectedTargets: targets }, { timeout: 4000 });
+  }, {
+    before,
+    expectedDeployed: deployed,
+    expectedTargets: targets,
+    expectedResult,
+  }, { timeout: 4000 });
 }
 
 async function rotateHandleWithInput(page) {
@@ -237,8 +269,9 @@ async function alignReceptors(page) {
       receptor.pos.x - housing.pos.x
     ));
   });
-  // Exact receptor angles are deterministic setup after the separate physical
-  // handle-input assertion. Gameplay interactions below use real controls.
+  // Fixture only: exact receptor angles are deterministic setup after the
+  // separate physical handle-input assertion. Gameplay interactions below use
+  // real controls.
   for (let index = 0; index < angles.length; index++) {
     await page.evaluate((angle) => {
       window.__heartFinale.director.angle = angle;
@@ -326,8 +359,10 @@ async function verifyRecoveryOnce(page) {
   // Reset only the fixture ammo to verify that the same room instance cannot
   // recover a second time through the routed housing interaction.
   await page.evaluate(() => window.gameState.set('player', 'ammo', 0));
+  await primeHeartE(page);
   await pressE(page, 'heart.director.heart', { x: 0, y: -48 });
-  await sleep(50);
+  await page.waitForFunction((text) => window.ui.text.text === text,
+    LOCKED_TEXT, { timeout: 4000 });
   const snapshot = await page.evaluate(() => ({
     ammo: window.gameState.get('player', 'ammo'),
     text: window.ui.text.text,
@@ -348,10 +383,10 @@ async function runFinale(page, initialAmmo, key, expected, epilogue, fullControl
   if (fullControls) {
     await rotateHandleWithInput(page);
     await pressQ(page, 'Aperture');
-    await pressSocket(page, false, 1);
+    await pressSocket(page, false, 1, false);
     await pressQ(page, 'Prism');
-    await pressSocket(page, true, 2);
-    await pressSocket(page, false, 1);
+    await pressSocket(page, true, 2, true);
+    await pressSocket(page, false, 1, true);
     console.log('PASS: handle rotation, Q cycling, and Prism socket use real controls');
   }
 
