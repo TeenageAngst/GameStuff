@@ -483,9 +483,9 @@ export function createRooms(k, player, lighting, ui, state) {
                 // default entry point.
                 targetRoom: target,
                 interact: () => {
-                    if (!canOpen(state)) return false;
-                    state?.set(id, "opened", true);
+                    if (!door.opened && !canOpen(state)) return false;
                     door.opened = true;
+                    state?.set(id, "opened", true);
                     transitionTo(target, arrivalMessage);
                     return true;
                 },
