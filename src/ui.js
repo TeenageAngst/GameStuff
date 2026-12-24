@@ -45,6 +45,7 @@ export function createUI(k) {
         k.color(0, 0, 0),
         k.opacity(0),
         k.area(),
+        k.z(90),
     ]);
 
     const text = k.add([
@@ -53,6 +54,7 @@ export function createUI(k) {
         k.anchor("center"),
         k.color(255, 255, 255),
         k.opacity(0),
+        k.z(91),
     ]);
 
     // Keep the current objective visible independently of transient narrative
