@@ -198,11 +198,8 @@ export function createMenu(options = {}) {
     }
 
     function showPause() {
-        // Never let a title-origin panel bypass New Game or Continue.
-        if (hasTitleOrigin()) {
-            showTitle();
-            return;
-        }
+        // Pause actions are ignored while a title-origin panel is active.
+        if (hasTitleOrigin()) return false;
         panelStack.length = 0;
         showPanel("pause");
         onPause();
@@ -263,21 +260,28 @@ export function createMenu(options = {}) {
         if (activePanel === "controls") returnToPreviousPanel();
     }
 
-    function hideMenus() {
+    function dismissMenus() {
+        // Explicit New Game/Continue/Reset dismissal is allowed from the title.
         panelStack.length = 0;
         showPanel(null);
         onResume();
     }
 
+    function hideMenus() {
+        // Public Resume/close actions must never release a title-origin gate.
+        if (hasTitleOrigin()) return false;
+        dismissMenus();
+    }
+
     root.querySelector("#menu-new-game").addEventListener("click", () => {
         const result = onNewGame();
         if (result === false) status.textContent = "New Game could not be started.";
-        else hideMenus();
+        else dismissMenus();
     });
     root.querySelector("#menu-continue").addEventListener("click", () => {
         const result = onContinue();
         if (result === false) status.textContent = "No valid save found.";
-        else hideMenus();
+        else dismissMenus();
     });
     root.querySelector("#menu-pause-button").addEventListener("click", () => {
         if (activePanel === "pause") hideMenus();
@@ -294,7 +298,7 @@ export function createMenu(options = {}) {
     root.querySelector("#menu-reset").addEventListener("click", () => {
         const result = onReset();
         if (result === false) status.textContent = "Reset could not be completed.";
-        else hideMenus();
+        else dismissMenus();
     });
     root.querySelector("#menu-open-journal").addEventListener("click", () => showJournal());
     root.querySelector("#menu-title").addEventListener("click", showTitle);
@@ -311,6 +315,7 @@ export function createMenu(options = {}) {
         showPause,
         showJournal,
         hideMenus,
+        dismissMenus,
         showControls,
         renderJournal,
         get activePanel() { return activePanel; },

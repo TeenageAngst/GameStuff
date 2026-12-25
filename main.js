@@ -124,7 +124,7 @@ function continueGame() {
     } finally {
         applyingSnapshot = false;
     }
-    menu?.hideMenus();
+    menu?.dismissMenus();
     return true;
 }
 
@@ -151,7 +151,7 @@ function newGame() {
     // Room reconstruction can emit checkpoint writes; reset must leave no
     // save behind so the next reload offers a clean New Game.
     saveStore.clear();
-    menu?.hideMenus();
+    menu?.dismissMenus();
     return rewound;
 }
 
