@@ -11,12 +11,35 @@ const SEAL_LABELS = {
     mirror: "Longing — The Mirror Room",
 };
 
+let defaultMenu = null;
+
+// The named functions delegate to the composed menu. createMenu remains the
+// preferred API for tests and other composition roots that need their own
+// state and callbacks.
+export function showTitle() {
+    return defaultMenu ? defaultMenu.showTitle() : false;
+}
+
+export function showPause() {
+    return defaultMenu ? defaultMenu.showPause() : false;
+}
+
+export function showJournal(state) {
+    return defaultMenu ? defaultMenu.showJournal(state) : false;
+}
+
+export function hideMenus() {
+    return defaultMenu ? defaultMenu.hideMenus() : false;
+}
+
 // Derive the journal from persistent flags only. Optional narrative gems are
 // never required for progression and unread entries are intentionally omitted.
 export function getJournalEntries(state) {
     const snapshot = state && typeof state.snapshot === "function"
-        ? state.snapshot()
-        : {};
+        ? (state.snapshot() || {})
+        : state && typeof state === "object" && typeof state.get !== "function"
+            ? state
+            : {};
     const entries = [];
     const hasFlag = (id, key) => {
         if (snapshot[id]?.[key] === true) return true;
@@ -46,7 +69,7 @@ export function getJournalEntries(state) {
 // A compact DOM menu keeps the canvas clickable for existing browser tests and
 // for players who just want to focus the game. Opening a panel explicitly
 // pauses gameplay through the callbacks supplied by the composition root.
-export function createMenu(options) {
+export function createMenu(options = {}) {
     const {
         state,
         onNewGame = () => false,
@@ -83,6 +106,7 @@ export function createMenu(options) {
         #game-menu li { margin: 7px 0; line-height: 1.3; }
         #game-menu .menu-status { pointer-events: auto; min-height: 16px; color: #d8c98f; }
         #menu-toolbar { display: flex; gap: 5px; pointer-events: none; }
+        #menu-toolbar[hidden] { display: none; }
     `;
     document.head.appendChild(style);
 
@@ -98,6 +122,7 @@ export function createMenu(options) {
             <div class="menu-actions">
                 <button type="button" id="menu-new-game">New Game</button>
                 <button type="button" id="menu-continue">Continue</button>
+                <button type="button" id="menu-title-controls">Controls</button>
             </div>
         </section>
         <section class="menu-panel" id="menu-pause-panel" aria-label="Pause menu" hidden>
@@ -107,6 +132,7 @@ export function createMenu(options) {
                 <button type="button" id="menu-save">Save</button>
                 <button type="button" id="menu-reset">Reset</button>
                 <button type="button" id="menu-open-journal">Journal</button>
+                <button type="button" id="menu-controls">Controls</button>
                 <button type="button" id="menu-title">Title</button>
             </div>
         </section>
@@ -115,37 +141,69 @@ export function createMenu(options) {
             <ul id="menu-journal-list"></ul>
             <div class="menu-actions"><button type="button" id="menu-close-journal">Close</button></div>
         </section>
+        <section class="menu-panel" id="menu-controls-panel" aria-label="Controls" hidden>
+            <h2>Controls</h2>
+            <ul>
+                <li>Move — Arrow keys</li>
+                <li>Interact — E</li>
+                <li>Flare — Space</li>
+                <li>Shadow-step — Shift</li>
+                <li>Cycle tool — Q</li>
+                <li>Ending choices — 1 / 2 or W / D</li>
+            </ul>
+            <div class="menu-actions"><button type="button" id="menu-close-controls">Back</button></div>
+        </section>
         <div class="menu-status" id="menu-status" role="status" aria-live="polite"></div>
     `;
     document.body.appendChild(root);
 
+    // A pointer-clicked button must not keep focus: Space would otherwise
+    // activate that button and dismiss the menu while gameplay input is gated.
+    // Keyboard-generated clicks (detail === 0) retain normal focus behavior.
+    root.addEventListener("click", (event) => {
+        if (event.detail > 0) event.target?.closest?.("button")?.blur();
+    });
+
+    const toolbar = root.querySelector("#menu-toolbar");
     const titlePanel = root.querySelector("#menu-title-panel");
     const pausePanel = root.querySelector("#menu-pause-panel");
     const journalPanel = root.querySelector("#menu-journal-panel");
+    const controlsPanel = root.querySelector("#menu-controls-panel");
     const journalList = root.querySelector("#menu-journal-list");
     const status = root.querySelector("#menu-status");
     let activePanel = "title";
+    let journalReturnPanel = null;
+    let controlsReturnPanel = null;
 
     function showPanel(panel) {
         activePanel = panel;
         titlePanel.hidden = panel !== "title";
         pausePanel.hidden = panel !== "pause";
         journalPanel.hidden = panel !== "journal";
+        controlsPanel.hidden = panel !== "controls";
+        // The title is a choice between New Game and Continue. Keep the
+        // gameplay toolbar out of the way so it cannot bypass that choice.
+        toolbar.hidden = panel === "title" ||
+            (panel === "controls" && controlsReturnPanel === "title");
         status.textContent = "";
     }
 
     function showTitle() {
+        journalReturnPanel = null;
+        controlsReturnPanel = null;
         showPanel("title");
         onPause();
     }
 
     function showPause() {
+        journalReturnPanel = null;
+        controlsReturnPanel = null;
         showPanel("pause");
         onPause();
     }
 
-    function renderJournal() {
-        const entries = getJournalEntries(state);
+    function renderJournal(stateOverride) {
+        const entries = getJournalEntries(stateOverride === undefined ? state : stateOverride);
         journalList.replaceChildren();
         if (entries.length === 0) {
             const empty = document.createElement("li");
@@ -156,18 +214,48 @@ export function createMenu(options) {
         for (const entry of entries) {
             const item = document.createElement("li");
             item.dataset.entryId = entry.id;
+            item.dataset.entryType = entry.type;
             item.textContent = entry.text;
             journalList.appendChild(item);
         }
     }
 
-    function showJournal() {
-        renderJournal();
+    function showJournal(stateOverride) {
+        journalReturnPanel = activePanel === "pause"
+            ? "pause"
+            : activePanel === "title" ? "title" : null;
+        renderJournal(stateOverride);
         showPanel("journal");
         onPause();
     }
 
+    function closeJournal() {
+        const returnPanel = journalReturnPanel;
+        journalReturnPanel = null;
+        if (returnPanel === "pause") showPause();
+        else if (returnPanel === "title") showTitle();
+        else hideMenus();
+    }
+
+    function showControls() {
+        controlsReturnPanel = activePanel === "title"
+            ? "title"
+            : activePanel === "pause" ? "pause" : null;
+        showPanel("controls");
+        onPause();
+    }
+
+    function closeControls() {
+        const returnPanel = controlsReturnPanel;
+        controlsReturnPanel = null;
+        if (returnPanel === "title") showTitle();
+        else if (returnPanel === "pause") showPause();
+        else hideMenus();
+    }
+
     function hideMenus() {
+        journalReturnPanel = null;
+        controlsReturnPanel = null;
         showPanel(null);
         onResume();
     }
@@ -184,11 +272,11 @@ export function createMenu(options) {
     });
     root.querySelector("#menu-pause-button").addEventListener("click", () => {
         if (activePanel === "pause") hideMenus();
-        else showPause();
+        else if (activePanel !== "title") showPause();
     });
     root.querySelector("#menu-journal-button").addEventListener("click", () => {
-        if (activePanel === "journal") hideMenus();
-        else showJournal();
+        if (activePanel === "journal") closeJournal();
+        else if (activePanel !== "title") showJournal();
     });
     root.querySelector("#menu-resume").addEventListener("click", hideMenus);
     root.querySelector("#menu-save").addEventListener("click", () => {
@@ -199,21 +287,27 @@ export function createMenu(options) {
         if (result === false) status.textContent = "Reset could not be completed.";
         else hideMenus();
     });
-    root.querySelector("#menu-open-journal").addEventListener("click", showJournal);
+    root.querySelector("#menu-open-journal").addEventListener("click", () => showJournal());
     root.querySelector("#menu-title").addEventListener("click", showTitle);
-    root.querySelector("#menu-close-journal").addEventListener("click", hideMenus);
+    root.querySelector("#menu-close-journal").addEventListener("click", closeJournal);
+    root.querySelector("#menu-title-controls").addEventListener("click", showControls);
+    root.querySelector("#menu-controls").addEventListener("click", showControls);
+    root.querySelector("#menu-close-controls").addEventListener("click", closeControls);
 
     // The initial title is an active menu: it freezes gameplay and blocks
     // keyboard input until New Game or Continue explicitly dismisses it.
-    showTitle();
-
-    return {
+    const api = {
         element: root,
         showTitle,
         showPause,
         showJournal,
         hideMenus,
+        showControls,
         renderJournal,
         get activePanel() { return activePanel; },
     };
+    defaultMenu = api;
+    showTitle();
+
+    return api;
 }

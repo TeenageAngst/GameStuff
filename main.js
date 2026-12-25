@@ -198,7 +198,7 @@ menu = createMenu({
 window.menu = menu;
 window.showTitle = () => menu.showTitle();
 window.showPause = () => menu.showPause();
-window.showJournal = () => menu.showJournal();
+window.showJournal = (state) => menu.showJournal(state);
 window.hideMenus = () => menu.hideMenus();
 
 // HUD side panel: a DOM element left of the canvas, driven by player state.

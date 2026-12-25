@@ -69,8 +69,8 @@ export function createPlayer(k, state) {
         player.use(k.sprite(`player-${dir}.png`));
     }
     k.onUpdate(() => {
-        // Frozen during room transitions (set by the room manager).
-        if (player.frozen) return;
+        // Frozen during room transitions or while a DOM menu owns input.
+        if (player.frozen || isInputBlocked()) return;
 
         const dt = k.dt();
         if (player.shadowStep) {
