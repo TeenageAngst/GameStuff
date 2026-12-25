@@ -72,6 +72,9 @@ export function createBackground(k, player) {
 
     k.onUpdate(() => {
         const dt = k.dt();
+        // Only cosmetic background motion is reduced; player and gameplay
+        // animation continue at their normal speed.
+        const motionScale = document.documentElement.classList.contains("reduced-motion") ? 0.15 : 1;
         const px = player ? player.pos.x : 0;
         const py = player ? player.pos.y : 0;
 
@@ -83,23 +86,23 @@ export function createBackground(k, player) {
 
         // Nebulae: drift, wrap, parallax
         for (const nebula of nebulae) {
-            nebula.baseX += nebula.velX * dt;
-            nebula.baseY += nebula.velY * dt;
+            nebula.baseX += nebula.velX * dt * motionScale;
+            nebula.baseY += nebula.velY * dt * motionScale;
             wrapAxis(nebula, 'baseX', W, BUFFER);
             wrapAxis(nebula, 'baseY', H, BUFFER);
-            nebula.pos.x = nebula.baseX + nox;
-            nebula.pos.y = nebula.baseY + noy;
+            nebula.pos.x = nebula.baseX + nox * motionScale;
+            nebula.pos.y = nebula.baseY + noy * motionScale;
         }
 
         // Particles: drift, wrap, twinkle, parallax
         for (const particle of particles) {
-            particle.baseX += particle.velX * dt;
-            particle.baseY += particle.velY * dt;
+            particle.baseX += particle.velX * dt * motionScale;
+            particle.baseY += particle.velY * dt * motionScale;
             wrapAxis(particle, 'baseX', W, BUFFER);
             wrapAxis(particle, 'baseY', H, BUFFER);
-            particle.opacity = 0.5 + 0.5 * Math.sin(k.time() * particle.twinkleFreq);
-            particle.pos.x = particle.baseX + pox;
-            particle.pos.y = particle.baseY + poy;
+            particle.opacity = 0.5 + 0.5 * motionScale * Math.sin(k.time() * particle.twinkleFreq);
+            particle.pos.x = particle.baseX + pox * motionScale;
+            particle.pos.y = particle.baseY + poy * motionScale;
         }
     });
 

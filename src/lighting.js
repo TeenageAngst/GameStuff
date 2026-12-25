@@ -22,6 +22,18 @@ const SHADOW_FADE = 0.7; // fraction of the light radius over which the shadow f
 const SHADOW_SOFT = 8; // px blur radius for softening the shadow's edges
 const GLOW_STRENGTH = 0.6; // how strongly a light's color tints its lit area
 
+// Colorblind mode keeps the existing colored illumination, then adds a
+// deterministic shape + pattern at each source. The palette order also gives
+// the hallway's closely related hues distinct symbol combinations.
+const LIGHT_CUE_COLORS = [
+    [255, 240, 200], [80, 255, 120], [255, 70, 60], [120, 200, 255],
+    [255, 80, 80], [255, 160, 60], [255, 230, 80], [160, 255, 80],
+    [80, 255, 200], [80, 220, 255], [100, 160, 255], [120, 100, 255],
+    [200, 100, 255], [255, 100, 200],
+];
+const LIGHT_CUE_SHAPES = ["circle", "square", "triangle", "diamond"];
+const LIGHT_CUE_PATTERNS = ["dots", "stripes", "cross", "rings"];
+
 export function createLighting(k) {
     const W = k.width();
     const H = k.height();
@@ -105,6 +117,103 @@ export function createLighting(k) {
     // for lights that don't specify a color (e.g. the main room's lamp).
     function lightColor(light) {
         return light.lightColor || [255, 240, 200];
+    }
+
+    function accessibilityCue(light) {
+        const color = lightColor(light);
+        const key = color.join(",");
+        if (light._accessibilityCueKey === key) return light._accessibilityCue;
+        let nearest = 0;
+        let nearestDistance = Infinity;
+        for (let index = 0; index < LIGHT_CUE_COLORS.length; index++) {
+            const candidate = LIGHT_CUE_COLORS[index];
+            const distance = candidate.reduce((sum, value, channel) =>
+                sum + (value - color[channel]) ** 2, 0);
+            if (distance < nearestDistance) {
+                nearest = index;
+                nearestDistance = distance;
+            }
+        }
+        light._accessibilityCueKey = key;
+        light._accessibilityCue = {
+            shape: LIGHT_CUE_SHAPES[nearest % LIGHT_CUE_SHAPES.length],
+            pattern: LIGHT_CUE_PATTERNS[Math.floor(nearest / LIGHT_CUE_SHAPES.length) % LIGHT_CUE_PATTERNS.length],
+        };
+        return light._accessibilityCue;
+    }
+
+    function traceCueShape(ctx, shape, x, y, radius) {
+        ctx.beginPath();
+        if (shape === "circle") {
+            ctx.arc(x, y, radius, 0, Math.PI * 2);
+        } else if (shape === "square") {
+            ctx.rect(x - radius, y - radius, radius * 2, radius * 2);
+        } else if (shape === "triangle") {
+            ctx.moveTo(x, y - radius);
+            ctx.lineTo(x + radius * 0.9, y + radius * 0.75);
+            ctx.lineTo(x - radius * 0.9, y + radius * 0.75);
+            ctx.closePath();
+        } else {
+            ctx.moveTo(x, y - radius);
+            ctx.lineTo(x + radius, y);
+            ctx.lineTo(x, y + radius);
+            ctx.lineTo(x - radius, y);
+            ctx.closePath();
+        }
+    }
+
+    function drawCuePattern(ctx, pattern, x, y, radius) {
+        ctx.save();
+        traceCueShape(ctx, pattern.shape, x, y, radius);
+        ctx.clip();
+        ctx.strokeStyle = "rgba(255,255,255,0.95)";
+        ctx.fillStyle = "rgba(255,255,255,0.95)";
+        ctx.lineWidth = 1.5;
+        if (pattern.pattern === "dots") {
+            for (let yy = -radius * 0.5; yy <= radius * 0.5; yy += radius * 0.5) {
+                for (let xx = -radius * 0.5; xx <= radius * 0.5; xx += radius * 0.5) {
+                    ctx.beginPath();
+                    ctx.arc(x + xx, y + yy, 1.25, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+        } else if (pattern.pattern === "stripes") {
+            for (let offset = -radius * 1.5; offset <= radius * 1.5; offset += 4) {
+                ctx.beginPath();
+                ctx.moveTo(x - radius + offset, y - radius);
+                ctx.lineTo(x + radius + offset, y + radius);
+                ctx.stroke();
+            }
+        } else if (pattern.pattern === "cross") {
+            ctx.beginPath();
+            ctx.moveTo(x - radius, y); ctx.lineTo(x + radius, y);
+            ctx.moveTo(x, y - radius); ctx.lineTo(x, y + radius);
+            ctx.stroke();
+        } else {
+            for (const ring of [3, 7]) {
+                ctx.beginPath();
+                ctx.arc(x, y, ring, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+        }
+        ctx.restore();
+    }
+
+    function drawAccessibilityCue(ctx, light, x, y, intensity) {
+        const cue = accessibilityCue(light);
+        const active = intensity > 0.01;
+        const radius = 11;
+        ctx.save();
+        ctx.globalCompositeOperation = "source-over";
+        ctx.globalAlpha = active ? 0.55 + intensity * 0.45 : 0.45;
+        ctx.fillStyle = active ? "rgba(0,0,0,0.8)" : "rgba(0,0,0,0.2)";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        traceCueShape(ctx, cue.shape, x, y, radius);
+        ctx.fill();
+        ctx.stroke();
+        if (active) drawCuePattern(ctx, cue, x, y, radius);
+        ctx.restore();
     }
 
     // A director owns one light and derives its current targets from the
@@ -422,7 +531,11 @@ export function createLighting(k) {
         if (destroyed) return;
 
         // 1. Fade each light's intensity toward its target (on = 1, off = 0).
-        const step = k.dt() / FADE_TIME;
+        // Reduced motion snaps this cosmetic fade while leaving light state
+        // and all gameplay behavior unchanged.
+        const step = document.documentElement.classList.contains("reduced-motion")
+            ? 1
+            : k.dt() / FADE_TIME;
         for (const light of lights) {
             const target = light.lightOn ? 1 : 0;
             if (light.intensity === target) continue;
@@ -607,6 +720,15 @@ export function createLighting(k) {
             octx.fill();
         }
         octx.globalCompositeOperation = "source-over";
+
+        // Accessibility symbols are a final overlay only. They do not alter
+        // either the ordinary or split-beam illumination masks above.
+        if (document.documentElement.classList.contains("colorblind-safe")) {
+            for (const light of lights) {
+                const { x, y } = lightCenter(light);
+                drawAccessibilityCue(octx, light, x - offsetX, y - offsetY, light.intensity);
+            }
+        }
     });
 
     return {

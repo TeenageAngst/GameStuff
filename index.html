@@ -20,6 +20,17 @@
             display: block;
         }
 
+        /* DOM transitions are cosmetic too; canvas motion is handled by the
+           rendering systems when the reduced-motion menu option is active. */
+        html.reduced-motion *,
+        html.reduced-motion *::before,
+        html.reduced-motion *::after {
+            scroll-behavior: auto !important;
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.01ms !important;
+        }
+
         /* HUD side panel (left of the canvas). A narrow vertical strip.
            Values are driven by the shared GameState `player` bucket through
            subscriptions; gameplay systems write health, ammo, equipped item,

@@ -788,7 +788,11 @@ export function createRooms(k, player, lighting, ui, state) {
 
     k.onUpdate(() => {
         if (transitioning) {
-            const step = k.dt() / FADE_TIME;
+            // A reduced-motion transition swaps rooms immediately instead of
+            // running the cosmetic full-screen fade.
+            const step = document.documentElement.classList.contains("reduced-motion")
+                ? 1
+                : k.dt() / FADE_TIME;
             if (fadeTarget === 1) {
                 // Fading out.
                 fade.opacity = Math.min(1, fade.opacity + step);

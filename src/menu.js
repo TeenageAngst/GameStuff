@@ -1,4 +1,5 @@
 import { TEXTS } from "./texts.js";
+import { initAudio, playCue, setAmbience } from "./systems/audio.js";
 
 export const NARRATIVE_IDS = [
     "main.narrative.air",
@@ -105,6 +106,17 @@ export function createMenu(options = {}) {
         #game-menu ul { max-height: 280px; overflow: auto; margin: 8px 0 0; padding-left: 18px; }
         #game-menu li { margin: 7px 0; line-height: 1.3; }
         #game-menu .menu-status { pointer-events: auto; min-height: 16px; color: #d8c98f; }
+        #game-menu .menu-accessibility {
+            margin: 10px 0 0; padding: 8px; border: 1px solid #49445a;
+            border-radius: 3px; pointer-events: auto;
+        }
+        #game-menu .menu-accessibility legend { padding: 0 4px; color: #d8c98f; }
+        #game-menu .menu-accessibility label {
+            display: flex; align-items: flex-start; gap: 6px; margin: 7px 0;
+            line-height: 1.3; cursor: pointer;
+        }
+        #game-menu .menu-accessibility input { margin: 2px 0 0; flex: none; }
+        #game-menu .menu-accessibility small { display: block; margin-top: 5px; color: #aaa4b8; line-height: 1.3; }
         #menu-toolbar { display: flex; gap: 5px; pointer-events: none; }
         #menu-toolbar[hidden] { display: none; }
     `;
@@ -135,6 +147,18 @@ export function createMenu(options = {}) {
                 <button type="button" id="menu-controls">Controls</button>
                 <button type="button" id="menu-title">Title</button>
             </div>
+            <fieldset class="menu-accessibility">
+                <legend>Accessibility</legend>
+                <label for="menu-reduced-motion">
+                    <input type="checkbox" id="menu-reduced-motion">
+                    <span>Reduced motion</span>
+                </label>
+                <label for="menu-colorblind-cues">
+                    <input type="checkbox" id="menu-colorblind-cues">
+                    <span>Colorblind-safe lighting cues</span>
+                </label>
+                <small>Reduced motion limits cosmetic drift, twinkle, and fades. Lighting cues add shapes and patterns.</small>
+            </fieldset>
         </section>
         <section class="menu-panel" id="menu-journal-panel" aria-label="Journal" hidden>
             <h2>Journal</h2>
@@ -171,10 +195,68 @@ export function createMenu(options = {}) {
     const controlsPanel = root.querySelector("#menu-controls-panel");
     const journalList = root.querySelector("#menu-journal-list");
     const status = root.querySelector("#menu-status");
+    const reducedMotionInput = root.querySelector("#menu-reduced-motion");
+    const colorblindInput = root.querySelector("#menu-colorblind-cues");
+    const ACCESSIBILITY_KEY = "last-aperture.accessibility.v1";
+
+    function loadAccessibility() {
+        let saved = {};
+        try {
+            saved = JSON.parse(window.localStorage.getItem(ACCESSIBILITY_KEY) || "{}") || {};
+        } catch { /* storage can be unavailable in privacy mode */ }
+        const systemReducedMotion = typeof window.matchMedia === "function" &&
+            window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        return {
+            reducedMotion: typeof saved.reducedMotion === "boolean"
+                ? saved.reducedMotion
+                : systemReducedMotion,
+            colorblindCues: typeof saved.colorblindCues === "boolean"
+                ? saved.colorblindCues
+                : false,
+        };
+    }
+
+    const accessibility = loadAccessibility();
+    function applyAccessibility(persist = true) {
+        document.documentElement.classList.toggle("reduced-motion", accessibility.reducedMotion);
+        document.documentElement.classList.toggle("colorblind-safe", accessibility.colorblindCues);
+        document.documentElement.dataset.reducedMotion = String(accessibility.reducedMotion);
+        document.documentElement.dataset.colorblindCues = String(accessibility.colorblindCues);
+        reducedMotionInput.checked = accessibility.reducedMotion;
+        colorblindInput.checked = accessibility.colorblindCues;
+        if (persist) {
+            try {
+                window.localStorage.setItem(ACCESSIBILITY_KEY, JSON.stringify(accessibility));
+            } catch { /* keep the in-memory option when storage is unavailable */ }
+        }
+        if (typeof window.CustomEvent === "function") {
+            window.dispatchEvent(new window.CustomEvent("accessibilitychange", {
+                detail: { ...accessibility },
+            }));
+        }
+    }
+    applyAccessibility(false);
+
+    let audioStarted = false;
     let activePanel = "title";
     // Each entry is the panel to return to when closing the current panel.
     // null represents gameplay; title remains in the stack for modal title flow.
     const panelStack = [];
+
+    // Initialization is synchronous in this capture-phase click handler, so
+    // browser autoplay policy sees a real user gesture. Nothing here cancels
+    // or prevents the click, preserving all existing menu and gameplay input.
+    root.addEventListener("click", (event) => {
+        if (!initAudio()) return;
+        if (!audioStarted) {
+            audioStarted = true;
+            const startsGame = event.target?.closest?.(
+                "#menu-new-game, #menu-continue, #menu-reset"
+            );
+            setAmbience(startsGame || activePanel !== "title" ? "exploration" : "title");
+        }
+        playCue("menu");
+    }, true);
 
     function hasTitleOrigin() {
         return activePanel === "title" || panelStack.includes("title");
@@ -194,6 +276,7 @@ export function createMenu(options = {}) {
     function showTitle() {
         panelStack.length = 0;
         showPanel("title");
+        if (audioStarted) setAmbience("title");
         onPause();
     }
 
@@ -264,6 +347,7 @@ export function createMenu(options = {}) {
         // Explicit New Game/Continue/Reset dismissal is allowed from the title.
         panelStack.length = 0;
         showPanel(null);
+        if (audioStarted) setAmbience("exploration");
         onResume();
     }
 
@@ -275,13 +359,17 @@ export function createMenu(options = {}) {
 
     root.querySelector("#menu-new-game").addEventListener("click", () => {
         const result = onNewGame();
-        if (result === false) status.textContent = "New Game could not be started.";
-        else dismissMenus();
+        if (result === false) {
+            status.textContent = "New Game could not be started.";
+            if (audioStarted) setAmbience("title");
+        } else dismissMenus();
     });
     root.querySelector("#menu-continue").addEventListener("click", () => {
         const result = onContinue();
-        if (result === false) status.textContent = "No valid save found.";
-        else dismissMenus();
+        if (result === false) {
+            status.textContent = "No valid save found.";
+            if (audioStarted) setAmbience("title");
+        } else dismissMenus();
     });
     root.querySelector("#menu-pause-button").addEventListener("click", () => {
         if (activePanel === "pause") hideMenus();
@@ -306,6 +394,16 @@ export function createMenu(options = {}) {
     root.querySelector("#menu-title-controls").addEventListener("click", showControls);
     root.querySelector("#menu-controls").addEventListener("click", showControls);
     root.querySelector("#menu-close-controls").addEventListener("click", closeControls);
+    reducedMotionInput.addEventListener("change", () => {
+        accessibility.reducedMotion = reducedMotionInput.checked;
+        applyAccessibility();
+        playCue("select");
+    });
+    colorblindInput.addEventListener("change", () => {
+        accessibility.colorblindCues = colorblindInput.checked;
+        applyAccessibility();
+        playCue("select");
+    });
 
     // The initial title is an active menu: it freezes gameplay and blocks
     // keyboard input until New Game or Continue explicitly dismisses it.
@@ -319,6 +417,7 @@ export function createMenu(options = {}) {
         showControls,
         renderJournal,
         get activePanel() { return activePanel; },
+        get accessibility() { return { ...accessibility }; },
     };
     defaultMenu = api;
     showTitle();

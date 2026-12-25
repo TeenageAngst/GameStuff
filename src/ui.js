@@ -1,4 +1,5 @@
 import { isInputBlocked } from "./systems/input.js";
+import { playCue } from "./systems/audio.js";
 
 export function createUI(k) {
     // NOTE: This kaplay build (3001.0.19) has no `visible` property on game
@@ -87,8 +88,9 @@ export function createUI(k) {
         }
     }
 
-    function display(message, autoHide) {
+    function display(message, autoHide, cue = "message") {
         currentMessageId++;
+        playCue(cue);
         const id = currentMessageId;
 
         text.text = message;
@@ -159,7 +161,7 @@ export function createUI(k) {
         const labels = normalized.map((choice, index) =>
             `${index + 1}: ${choice.label}`
         ).join(" | ");
-        display(`${message}\n${labels}`, false);
+        display(`${message}\n${labels}`, false, "choice");
 
         if (typeof k.onKeyPress === "function") {
             normalized.forEach((choice, index) => {
