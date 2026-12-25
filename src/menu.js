@@ -172,8 +172,13 @@ export function createMenu(options = {}) {
     const journalList = root.querySelector("#menu-journal-list");
     const status = root.querySelector("#menu-status");
     let activePanel = "title";
-    let journalReturnPanel = null;
-    let controlsReturnPanel = null;
+    // Each entry is the panel to return to when closing the current panel.
+    // null represents gameplay; title remains in the stack for modal title flow.
+    const panelStack = [];
+
+    function hasTitleOrigin() {
+        return activePanel === "title" || panelStack.includes("title");
+    }
 
     function showPanel(panel) {
         activePanel = panel;
@@ -181,23 +186,24 @@ export function createMenu(options = {}) {
         pausePanel.hidden = panel !== "pause";
         journalPanel.hidden = panel !== "journal";
         controlsPanel.hidden = panel !== "controls";
-        // The title is a choice between New Game and Continue. Keep the
-        // gameplay toolbar out of the way so it cannot bypass that choice.
-        toolbar.hidden = panel === "title" ||
-            (panel === "controls" && controlsReturnPanel === "title");
+        // A title-origin panel remains modal, including Controls and Journal.
+        toolbar.hidden = hasTitleOrigin();
         status.textContent = "";
     }
 
     function showTitle() {
-        journalReturnPanel = null;
-        controlsReturnPanel = null;
+        panelStack.length = 0;
         showPanel("title");
         onPause();
     }
 
     function showPause() {
-        journalReturnPanel = null;
-        controlsReturnPanel = null;
+        // Never let a title-origin panel bypass New Game or Continue.
+        if (hasTitleOrigin()) {
+            showTitle();
+            return;
+        }
+        panelStack.length = 0;
         showPanel("pause");
         onPause();
     }
@@ -221,41 +227,44 @@ export function createMenu(options = {}) {
     }
 
     function showJournal(stateOverride) {
-        journalReturnPanel = activePanel === "pause"
-            ? "pause"
-            : activePanel === "title" ? "title" : null;
+        if (activePanel === "journal") {
+            renderJournal(stateOverride);
+            onPause();
+            return;
+        }
+        panelStack.push(activePanel);
         renderJournal(stateOverride);
         showPanel("journal");
         onPause();
     }
 
+    function returnToPreviousPanel() {
+        const previous = panelStack.pop();
+        if (previous === undefined || previous === null) {
+            hideMenus();
+            return;
+        }
+        showPanel(previous);
+        onPause();
+    }
+
     function closeJournal() {
-        const returnPanel = journalReturnPanel;
-        journalReturnPanel = null;
-        if (returnPanel === "pause") showPause();
-        else if (returnPanel === "title") showTitle();
-        else hideMenus();
+        if (activePanel === "journal") returnToPreviousPanel();
     }
 
     function showControls() {
-        controlsReturnPanel = activePanel === "title"
-            ? "title"
-            : activePanel === "pause" ? "pause" : null;
+        if (activePanel === "controls") return;
+        panelStack.push(activePanel);
         showPanel("controls");
         onPause();
     }
 
     function closeControls() {
-        const returnPanel = controlsReturnPanel;
-        controlsReturnPanel = null;
-        if (returnPanel === "title") showTitle();
-        else if (returnPanel === "pause") showPause();
-        else hideMenus();
+        if (activePanel === "controls") returnToPreviousPanel();
     }
 
     function hideMenus() {
-        journalReturnPanel = null;
-        controlsReturnPanel = null;
+        panelStack.length = 0;
         showPanel(null);
         onResume();
     }
