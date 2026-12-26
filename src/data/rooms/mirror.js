@@ -62,6 +62,9 @@ export const mirrorRoom = {
         objects.push(...directorObjects);
         const housing = directorObjects[0];
         const director = housing.director;
+        // The housing surrounds the lamp and is also interactable. Route its
+        // E interaction to the Mirror Lamp.
+        housing.interact = () => lamp.interact();
         const center = lampCenter(lamp);
 
         // The receptors are 40 degrees apart, exactly the separation of the
