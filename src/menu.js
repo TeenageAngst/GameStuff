@@ -237,7 +237,7 @@ export function createMenu(options = {}) {
     }
     applyAccessibility(false);
 
-    let audioStarted = false;
+    let audioRequested = false;
     let activePanel = "title";
     // Each entry is the panel to return to when closing the current panel.
     // null represents gameplay; title remains in the stack for modal title flow.
@@ -247,15 +247,17 @@ export function createMenu(options = {}) {
     // browser autoplay policy sees a real user gesture. Nothing here cancels
     // or prevents the click, preserving all existing menu and gameplay input.
     root.addEventListener("click", (event) => {
-        if (!initAudio()) return;
-        if (!audioStarted) {
-            audioStarted = true;
+        const initialized = initAudio();
+        if (!audioRequested) {
+            audioRequested = true;
             const startsGame = event.target?.closest?.(
                 "#menu-new-game, #menu-continue, #menu-reset"
             );
+            // Remember the request even while resume is pending. The audio
+            // module starts it only after the context is actually running.
             setAmbience(startsGame || activePanel !== "title" ? "exploration" : "title");
         }
-        playCue("menu");
+        if (initialized) playCue("menu");
     }, true);
 
     function hasTitleOrigin() {
@@ -276,7 +278,7 @@ export function createMenu(options = {}) {
     function showTitle() {
         panelStack.length = 0;
         showPanel("title");
-        if (audioStarted) setAmbience("title");
+        if (audioRequested) setAmbience("title");
         onPause();
     }
 
@@ -347,7 +349,7 @@ export function createMenu(options = {}) {
         // Explicit New Game/Continue/Reset dismissal is allowed from the title.
         panelStack.length = 0;
         showPanel(null);
-        if (audioStarted) setAmbience("exploration");
+        if (audioRequested) setAmbience("exploration");
         onResume();
     }
 
@@ -361,14 +363,14 @@ export function createMenu(options = {}) {
         const result = onNewGame();
         if (result === false) {
             status.textContent = "New Game could not be started.";
-            if (audioStarted) setAmbience("title");
+            setAmbience("title");
         } else dismissMenus();
     });
     root.querySelector("#menu-continue").addEventListener("click", () => {
         const result = onContinue();
         if (result === false) {
             status.textContent = "No valid save found.";
-            if (audioStarted) setAmbience("title");
+            setAmbience("title");
         } else dismissMenus();
     });
     root.querySelector("#menu-pause-button").addEventListener("click", () => {
@@ -385,8 +387,10 @@ export function createMenu(options = {}) {
     });
     root.querySelector("#menu-reset").addEventListener("click", () => {
         const result = onReset();
-        if (result === false) status.textContent = "Reset could not be completed.";
-        else dismissMenus();
+        if (result === false) {
+            status.textContent = "Reset could not be completed.";
+            setAmbience("title");
+        } else dismissMenus();
     });
     root.querySelector("#menu-open-journal").addEventListener("click", () => showJournal());
     root.querySelector("#menu-title").addEventListener("click", showTitle);

@@ -6,6 +6,8 @@ let masterGain = null;
 let ambience = null;
 let requestedAmbience = null;
 let userGestureObserved = false;
+let resumePending = false;
+let resumeFailed = false;
 
 function markUserGesture(event) {
     if (event?.isTrusted === false) return;
@@ -36,6 +38,47 @@ function hasUserGesture() {
     return userGestureObserved;
 }
 
+function audioReady() {
+    return Boolean(context && masterGain && context.state === "running" &&
+        !resumePending && !resumeFailed);
+}
+
+function settleResume(succeeded) {
+    resumePending = false;
+    try {
+        resumeFailed = !succeeded || context?.state !== "running";
+        if (!resumeFailed && requestedAmbience && !ambience) {
+            if (!startAmbience(requestedAmbience)) resumeFailed = true;
+        }
+    } catch {
+        resumeFailed = true;
+    }
+}
+
+function resumeContext() {
+    if (!hasUserGesture() || resumePending || !context || context.state === "closed") {
+        return false;
+    }
+    resumePending = true;
+    resumeFailed = false;
+    try {
+        const resumed = context.resume();
+        if (resumed && typeof resumed.then === "function") {
+            // Both handlers consume rejection; a failed resume never throws
+            // into menu or gameplay input handlers.
+            resumed.then(() => settleResume(true), () => settleResume(false));
+        } else {
+            settleResume(context.state === "running");
+        }
+    } catch {
+        resumePending = false;
+        resumeFailed = true;
+    }
+    // A resume is asynchronous. Do not claim success until a later call sees
+    // a running context with no pending or failed resume.
+    return false;
+}
+
 function fallbackAmbience(name) {
     let hash = 0;
     for (const character of name) hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
@@ -61,7 +104,7 @@ function stopAmbience() {
 }
 
 function startAmbience(name) {
-    if (!context || !masterGain || !name) return;
+    if (!audioReady() || !name) return false;
     const preset = AMBIENCE_PRESETS[name] || fallbackAmbience(name);
     const now = context.currentTime;
     const gain = context.createGain();
@@ -79,28 +122,35 @@ function startAmbience(name) {
         return oscillator;
     });
     ambience = { name, gain, oscillators };
+    return true;
 }
 
 /** Create/resume WebAudio only in response to a user gesture. */
 export function initAudio() {
     const AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!AudioContextClass) return false;
-    if (!context && !hasUserGesture()) return false;
-    if (context?.state === "suspended" && !hasUserGesture()) return false;
 
     try {
         if (!context) {
+            if (!hasUserGesture()) return false;
             context = new AudioContextClass();
             masterGain = context.createGain();
             masterGain.gain.value = 0.18;
             masterGain.connect(context.destination);
+            resumePending = false;
+            resumeFailed = false;
         }
-        if (context.state === "suspended") {
-            const resumed = context.resume();
-            resumed?.catch?.(() => {});
+        if (context.state === "closed") return false;
+        if (context.state !== "running" || resumePending || resumeFailed) {
+            if (!hasUserGesture() || resumePending) return false;
+            resumeContext();
+            return false;
         }
-        if (requestedAmbience && !ambience) startAmbience(requestedAmbience);
-        return context.state !== "closed";
+        if (!masterGain) return false;
+        if (requestedAmbience && !ambience && !startAmbience(requestedAmbience)) {
+            return false;
+        }
+        return true;
     } catch {
         return false;
     }
@@ -108,7 +158,7 @@ export function initAudio() {
 
 /** Play a short oscillator/gain-envelope cue; safe before audio initialization. */
 export function playCue(name) {
-    if (!context || !masterGain || context.state === "closed") return false;
+    if (!audioReady()) return false;
     try {
         const preset = CUE_PRESETS[name] || CUE_PRESETS.message;
         const now = context.currentTime;
@@ -138,11 +188,11 @@ export function playCue(name) {
 export function setAmbience(name) {
     const next = typeof name === "string" && name.trim() ? name.trim() : null;
     requestedAmbience = next;
-    if (!context || !masterGain || context.state === "closed") return false;
+    if (!audioReady()) return false;
     try {
         if (ambience?.name === next) return true;
         stopAmbience();
-        if (next) startAmbience(next);
+        if (next && !startAmbience(next)) return false;
         return true;
     } catch {
         return false;

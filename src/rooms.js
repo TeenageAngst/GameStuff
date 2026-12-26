@@ -331,6 +331,7 @@ export function createRooms(k, player, lighting, ui, state) {
     let targetRoom = null;
     let transitioning = false;
     let fadeTarget = 0;
+    let transitionProgress = 0;
     let pendingMessage = null;
     let roomObjects = [];
     let lastObjective = null;
@@ -741,6 +742,7 @@ export function createRooms(k, player, lighting, ui, state) {
         targetRoom = null;
         pendingMessage = null;
         fadeTarget = 0;
+        transitionProgress = 0;
         fade.opacity = 0;
 
         buildRoom(target);
@@ -783,21 +785,22 @@ export function createRooms(k, player, lighting, ui, state) {
         targetRoom = target;
         pendingMessage = arrivalMessage;
         fadeTarget = 1;
+        transitionProgress = 0;
         player.frozen = true;
     }
 
     k.onUpdate(() => {
         if (transitioning) {
-            // A reduced-motion transition swaps rooms immediately instead of
-            // running the cosmetic full-screen fade.
-            const step = document.documentElement.classList.contains("reduced-motion")
-                ? 1
-                : k.dt() / FADE_TIME;
+            // Gameplay progress is independent of the cosmetic overlay. Reduced
+            // motion can cut the overlay without advancing room/state timing.
+            const step = k.dt() / FADE_TIME;
+            const reducedMotion = document.documentElement.classList.contains("reduced-motion");
             if (fadeTarget === 1) {
                 // Fading out.
-                fade.opacity = Math.min(1, fade.opacity + step);
-                if (fade.opacity >= 1) {
-                    // Fully hidden: swap the room.
+                transitionProgress = Math.min(1, transitionProgress + step);
+                fade.opacity = reducedMotion ? 1 : transitionProgress;
+                if (transitionProgress >= 1) {
+                    // Fully hidden: swap the room at the original fade deadline.
                     const sourceRoom = currentRoom;
                     destroyRoom();
                     buildRoom(targetRoom);
@@ -814,8 +817,9 @@ export function createRooms(k, player, lighting, ui, state) {
                 }
             } else {
                 // Fading in.
-                fade.opacity = Math.max(0, fade.opacity - step);
-                if (fade.opacity <= 0) {
+                transitionProgress = Math.max(0, transitionProgress - step);
+                fade.opacity = reducedMotion ? 0 : transitionProgress;
+                if (transitionProgress <= 0) {
                     transitioning = false;
                     player.frozen = false;
                     refreshObjective(true);
