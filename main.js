@@ -37,11 +37,17 @@ window.saveStore = saveStore;
 
 function setMenuPaused(paused) {
     const next = Boolean(paused);
-    if (next && !menuPauseActive && player) {
-        frozenBeforeMenu = Boolean(player.frozen);
+    if (next && player) {
+        // A transition owns its freeze while the menu is open. Remember only
+        // a pre-existing non-transition freeze for the eventual Resume.
+        if (!menuPauseActive) {
+            frozenBeforeMenu = Boolean(player.frozen && !rooms?.isTransitioning());
+        }
         player.frozen = true;
     } else if (!next && menuPauseActive && player) {
-        player.frozen = frozenBeforeMenu;
+        // Recompute instead of restoring a stale transition freeze captured
+        // when the menu opened during a fade.
+        player.frozen = Boolean(frozenBeforeMenu || rooms?.isTransitioning());
     }
     menuPauseActive = next;
     setInputBlocked(next);
@@ -85,24 +91,80 @@ function saveGame() {
     return saveStore.save(gameState);
 }
 
-function restoreSnapshot(snapshot) {
+function capturePlayerState() {
+    if (!player) return null;
+    const values = {};
+    for (const key of Object.keys(playerLiveDefaults)) values[key] = player[key];
+    return {
+        values,
+        frozen: Boolean(player.frozen),
+        pos: player.pos ? { x: player.pos.x, y: player.pos.y } : null,
+        knockVX: player.knockVX || 0,
+        knockVY: player.knockVY || 0,
+        nextVulnAt: player.nextVulnAt ?? 0,
+        shadowStep: player.shadowStep ? { ...player.shadowStep } : null,
+        opacity: player.opacity,
+    };
+}
+
+function restorePlayerState(snapshot) {
+    if (!player || !snapshot) return;
+    for (const [key, value] of Object.entries(snapshot.values)) player[key] = value;
+    if (snapshot.pos && player.pos) {
+        player.pos.x = snapshot.pos.x;
+        player.pos.y = snapshot.pos.y;
+    }
+    player.frozen = snapshot.frozen;
+    player.knockVX = snapshot.knockVX;
+    player.knockVY = snapshot.knockVY;
+    player.nextVulnAt = snapshot.nextVulnAt;
+    player.shadowStep = snapshot.shadowStep ? { ...snapshot.shadowStep } : null;
+    player.opacity = snapshot.opacity;
+}
+
+function rollbackLiveState(previousSnapshot, previousPlayer, previousRoom) {
     applyingSnapshot = true;
     try {
-        return gameState.restore(snapshot);
+        // A room manager build error can leave a different current room. Make
+        // a best-effort return before restoring the persistent snapshot.
+        if (rooms && previousRoom && rooms.currentRoom !== previousRoom) {
+            rooms.rewindTo(
+                previousRoom,
+                previousPlayer?.pos || rooms.getDefaultSpawn(previousRoom),
+                false
+            );
+        }
+        gameState.restore(previousSnapshot);
+        syncPlayerFromState();
+    } catch {
+        // The menu remains modal even if a broken room fixture also prevents
+        // a full room rollback. Persistent and input state are still restored.
     } finally {
         applyingSnapshot = false;
     }
+    restorePlayerState(previousPlayer);
+}
+
+function finishSuccessfulMenuDismissal() {
+    if (menu) menu.dismissMenus();
+    else setMenuPaused(false);
 }
 
 // The title/pause/journal UI calls these composition-root APIs without taking
-// ownership of persistence or room lifecycle.
+// ownership of persistence or room lifecycle. Menus stay modal and input stays
+// gated until reconstruction and any required storage operation succeed.
 function continueGame() {
     const snapshot = saveStore.load();
-    // Validation happens before any live player, room, or menu state changes.
-    if (!snapshot || !restoreSnapshot(snapshot)) return false;
-    setMenuPaused(false);
+    if (!snapshot) return false;
+    const previousSnapshot = gameState.snapshot();
+    const previousPlayer = capturePlayerState();
+    const previousRoom = rooms?.currentRoom;
+    let targetRoom = null;
+    let succeeded = false;
+
     applyingSnapshot = true;
     try {
+        if (!gameState.restore(snapshot)) throw new Error("Snapshot restore failed");
         applyPlayerDefaults();
         syncPlayerFromState();
 
@@ -111,48 +173,82 @@ function continueGame() {
             const checkpointSpawn = gameState.get("checkpoint", "spawn", null);
             const hasCheckpointRoom = typeof checkpointRoom === "string" &&
                 Object.prototype.hasOwnProperty.call(ROOMS, checkpointRoom);
-            const target = hasCheckpointRoom ? checkpointRoom : ROOM_IDS.MAIN;
+            targetRoom = hasCheckpointRoom ? checkpointRoom : ROOM_IDS.MAIN;
             const spawn = hasCheckpointRoom && checkpointSpawn
                 ? checkpointSpawn
-                : rooms.getDefaultSpawn(target);
+                : rooms.getDefaultSpawn(targetRoom);
             // Rebuild transient entities without recording a fallback checkpoint.
             // In particular, an unsafe saved spawn must not overwrite the loaded
             // checkpoint when the room manager chooses a safe arrival position.
-            if (!rooms.rewindTo(target, spawn, false)) return false;
+            if (!rooms.rewindTo(targetRoom, spawn, false)) {
+                throw new Error("Checkpoint room reconstruction failed");
+            }
             syncPlayerFromState();
         }
+        succeeded = true;
+    } catch {
+        succeeded = false;
     } finally {
         applyingSnapshot = false;
     }
-    menu?.dismissMenus();
+
+    if (!succeeded) {
+        rollbackLiveState(previousSnapshot, previousPlayer, previousRoom);
+        return false;
+    }
+    finishSuccessfulMenuDismissal();
+    if (targetRoom === ROOM_IDS.MAIN) rooms?.showMainTutorial?.();
     return true;
 }
 
 function newGame() {
-    setMenuPaused(false);
-    saveStore.clear();
+    const previousSnapshot = gameState.snapshot();
+    const previousPlayer = capturePlayerState();
+    const previousRoom = rooms?.currentRoom;
+    let previousSave = null;
+    try { previousSave = saveStore.load(); } catch { /* preserve reset failure semantics */ }
+
+    let cleared = false;
+    try { cleared = saveStore.clear(); } catch { cleared = false; }
+    if (!cleared) return false;
+
+    let succeeded = false;
     applyingSnapshot = true;
-    let rewound = true;
     try {
-        gameState.restore({});
+        if (!gameState.restore({})) throw new Error("New Game state restore failed");
         applyPlayerDefaults();
         syncPlayerFromState();
         if (player && rooms) {
-            rewound = Boolean(rooms.rewindTo(
+            if (!rooms.rewindTo(
                 ROOM_IDS.MAIN,
                 rooms.getDefaultSpawn(ROOM_IDS.MAIN),
                 false
-            ));
+            )) {
+                throw new Error("New Game room reconstruction failed");
+            }
             syncPlayerFromState();
         }
+        succeeded = true;
+    } catch {
+        succeeded = false;
     } finally {
         applyingSnapshot = false;
     }
+
     // Room reconstruction can emit checkpoint writes; reset must leave no
-    // save behind so the next reload offers a clean New Game.
-    saveStore.clear();
-    menu?.dismissMenus();
-    return rewound;
+    // save behind. A second clear failure is also a failed transaction.
+    if (succeeded) {
+        try { succeeded = saveStore.clear(); } catch { succeeded = false; }
+    }
+    if (!succeeded) {
+        rollbackLiveState(previousSnapshot, previousPlayer, previousRoom);
+        if (previousSave) saveStore.save(gameState);
+        return false;
+    }
+
+    finishSuccessfulMenuDismissal();
+    rooms?.showMainTutorial?.();
+    return true;
 }
 
 function installSaveHooks() {

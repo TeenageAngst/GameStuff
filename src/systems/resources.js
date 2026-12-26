@@ -259,7 +259,14 @@ function applyFlareDamage(state, origin, room) {
         const tags = enemy.tags || [];
         if (tags.length > 0 && !tags.includes(`room:${room}`)) continue;
         const point = normalizeSpawn(enemy.pos);
-        if (!point || Math.hypot(point.x - origin.x, point.y - origin.y) > FLARE_RADIUS) continue;
+        if (!point) continue;
+        const distance = Math.hypot(point.x - origin.x, point.y - origin.y);
+        // Listeners hear the noise beyond the damage radius. The final
+        // listener-warden can investigate without becoming damage-immune.
+        if (distance <= (enemy.hearingRange || 420) && typeof enemy.investigate === "function") {
+            enemy.investigate(origin);
+        }
+        if (distance > FLARE_RADIUS) continue;
         if (typeof enemy.takeDamage === "function") {
             enemy.takeDamage(1, origin);
         }

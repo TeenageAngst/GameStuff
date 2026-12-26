@@ -364,14 +364,14 @@ export function createMenu(options = {}) {
         if (result === false) {
             status.textContent = "New Game could not be started.";
             setAmbience("title");
-        } else dismissMenus();
+        } else if (activePanel !== null) dismissMenus();
     });
     root.querySelector("#menu-continue").addEventListener("click", () => {
         const result = onContinue();
         if (result === false) {
             status.textContent = "No valid save found.";
             setAmbience("title");
-        } else dismissMenus();
+        } else if (activePanel !== null) dismissMenus();
     });
     root.querySelector("#menu-pause-button").addEventListener("click", () => {
         if (activePanel === "pause") hideMenus();
@@ -390,7 +390,7 @@ export function createMenu(options = {}) {
         if (result === false) {
             status.textContent = "Reset could not be completed.";
             setAmbience("title");
-        } else dismissMenus();
+        } else if (activePanel !== null) dismissMenus();
     });
     root.querySelector("#menu-open-journal").addEventListener("click", () => showJournal());
     root.querySelector("#menu-title").addEventListener("click", showTitle);

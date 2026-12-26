@@ -3,9 +3,14 @@ import { TEXTS } from './texts.js';
 import { bindResources, getCheckpoint, setCheckpoint, updateLightRecovery } from './systems/resources.js';
 import { getObjective } from './systems/objective.js';
 import { hasBothSeals } from './systems/progression.js';
+import { playCue } from './systems/audio.js';
+import { isInputBlocked } from './systems/input.js';
 import mirrorRoom from './data/rooms/mirror.js';
 import stairRoom from './data/rooms/stair.js';
 import heartRoom from './data/rooms/heart.js';
+import { ROOM_IDS } from './room-ids.js';
+
+export { ROOM_IDS };
 
 // Room manager: builds rooms from a data-driven registry, with fade transitions.
 //
@@ -68,15 +73,6 @@ function objectActive(obj) {
     return typeof obj.exists === "function" ? obj.exists() : true;
 }
 
-export const ROOM_IDS = {
-    MAIN: "main",
-    EMPTY: "empty",
-    HALLWAY1: "hallway1",
-    MIRROR: "mirror",
-    STAIR: "stair",
-    HEART: "heart",
-};
-
 // Data-driven room registry. Each entry defines:
 //   darkness  – lighting darkness level (0 = fully lit, 1 = fully dark)
 //   build     – (k, ctx) => objects[]; creates the room's objects
@@ -104,6 +100,8 @@ export const ROOMS = {
                 interact: () => {
                     player.speed = player.speed === 200 ? 100 : 200;
                     state?.set("player", "speed", player.speed);
+                    playCue("select");
+                    return true;
                 },
             }));
             const doorSouth = createDoor("main.door.south", [W / 2 - 24, H - 88], ROOM_IDS.EMPTY);
@@ -336,6 +334,7 @@ export function createRooms(k, player, lighting, ui, state) {
     let roomObjects = [];
     let lastObjective = null;
     let objectiveReady = false;
+    let frozenBeforeTransition = false;
 
     function hasMemorySeal(roomId) {
         return Boolean(state?.get(roomId, "memorySeal", false));
@@ -396,6 +395,10 @@ export function createRooms(k, player, lighting, ui, state) {
         }
         if (announce) ui?.showObjective?.(objective);
         return changed;
+    }
+
+    function showMainTutorial() {
+        if (currentRoom === ROOM_IDS.MAIN) ui?.show?.(TEXTS["main.tutorial"]);
     }
 
     function collectMemorySeal(roomId) {
@@ -507,7 +510,10 @@ export function createRooms(k, player, lighting, ui, state) {
                 // default entry point.
                 targetRoom: target,
                 interact: () => {
-                    if (!door.opened && !canOpen(state)) return false;
+                    if (!door.opened && !canOpen(state)) {
+                        ui?.show?.(TEXTS["door.locked"]);
+                        return false;
+                    }
                     door.opened = true;
                     state?.set(id, "opened", true);
                     transitionTo(target, arrivalMessage);
@@ -732,12 +738,49 @@ export function createRooms(k, player, lighting, ui, state) {
 
     // Build the target beside the current room and validate before destroying
     // anything. On failure only preview objects are removed, leaving the
-    // current room and its transient objects alive.
+    // current room and its transient objects alive. Build exceptions follow
+    // the same rollback path so Continue/Reset can remain transactional.
     function rewindTo(roomId, spawn, recordCheckpoint = true) {
         const target = ROOMS[roomId] ? roomId : ROOM_IDS.MAIN;
         const previousRoom = currentRoom;
         const previousObjects = roomObjects;
         const previousTransient = transientObjects();
+        let previousAllObjects = new Set();
+        try { previousAllObjects = new Set(k.get()); } catch { /* optional cleanup aid */ }
+        let previewObjects = [];
+
+        function rollbackPreview(restoreResources = false) {
+            // Some factories create objects before a later factory throws, so
+            // also remove newly created objects not returned by room.build().
+            const candidates = new Set([
+                ...previewObjects,
+                ...k.get(`room:${target}`),
+            ]);
+            try {
+                for (const obj of k.get()) {
+                    if (!previousAllObjects.has(obj)) candidates.add(obj);
+                }
+            } catch { /* tagged cleanup above remains available */ }
+            for (const obj of candidates) {
+                if (objectActive(obj) && !previousObjects.includes(obj)) destroyObject(obj);
+            }
+            for (const obj of transientObjects()) {
+                if (!previousTransient.has(obj) && objectActive(obj)) destroyObject(obj);
+            }
+            roomObjects = previousObjects;
+            currentRoom = previousRoom;
+            transitioning = false;
+            targetRoom = null;
+            pendingMessage = null;
+            fadeTarget = 0;
+            transitionProgress = 0;
+            fade.opacity = 0;
+            if (ROOMS[previousRoom]) lighting.setDarkness(ROOMS[previousRoom].darkness);
+            if (restoreResources) restoreMinimumResources();
+            resetPlayerMotion(true);
+            if (previousRoom) state?.set("room", "current", previousRoom);
+        }
+
         transitioning = false;
         targetRoom = null;
         pendingMessage = null;
@@ -745,20 +788,17 @@ export function createRooms(k, player, lighting, ui, state) {
         transitionProgress = 0;
         fade.opacity = 0;
 
-        buildRoom(target);
-        const restoredSpawn = resolveSpawn(target, spawn);
+        let restoredSpawn = null;
+        try {
+            buildRoom(target);
+            previewObjects = roomObjects;
+            restoredSpawn = resolveSpawn(target, spawn);
+        } catch {
+            rollbackPreview(false);
+            return false;
+        }
         if (!restoredSpawn) {
-            const previewObjects = roomObjects;
-            destroyObjects(previewObjects);
-            for (const obj of transientObjects()) {
-                if (!previousTransient.has(obj) && objectActive(obj)) destroyObject(obj);
-            }
-            roomObjects = previousObjects;
-            currentRoom = previousRoom;
-            lighting.setDarkness(ROOMS[previousRoom].darkness);
-            restoreMinimumResources();
-            resetPlayerMotion(true);
-            state?.set("room", "current", previousRoom);
+            rollbackPreview(true);
             return false;
         }
 
@@ -786,6 +826,7 @@ export function createRooms(k, player, lighting, ui, state) {
         pendingMessage = arrivalMessage;
         fadeTarget = 1;
         transitionProgress = 0;
+        frozenBeforeTransition = Boolean(player.frozen);
         player.frozen = true;
     }
 
@@ -821,7 +862,10 @@ export function createRooms(k, player, lighting, ui, state) {
                 fade.opacity = reducedMotion ? 0 : transitionProgress;
                 if (transitionProgress <= 0) {
                     transitioning = false;
-                    player.frozen = false;
+                    // A menu owns input while open; do not let transition
+                    // completion silently release that freeze. Resume recomputes
+                    // the transition portion from rooms.isTransitioning().
+                    player.frozen = Boolean(isInputBlocked() || frozenBeforeTransition);
                     refreshObjective(true);
                     if (pendingMessage) {
                         ui.show(pendingMessage);
@@ -887,6 +931,7 @@ export function createRooms(k, player, lighting, ui, state) {
         getDefaultSpawn,
         resolveSpawn,
         rewindTo,
+        showMainTutorial,
     };
     bindResources(state, { k, player, lighting, rooms });
     // Do not turn the player's initial position into a checkpoint. If no

@@ -1,6 +1,8 @@
 // Minimal in-memory persistent state, keyed by compound object ID.
 // Room entities remain transient; only values explicitly written here survive
 // room transitions. The save store validates snapshots at this boundary.
+import { isKnownRoomId } from "./room-ids.js";
+
 const PLAYER_STAT_LIMITS = new Map([
     ["health", [0, 6]],
     ["ammo", [0, 3]],
@@ -40,6 +42,8 @@ function isJsonValue(value, seen = new Set()) {
 
 const PLAYER_NUMBER_KEYS = new Set(["health", "ammo", "power", "speed"]);
 const PLAYER_BOOLEAN_KEYS = new Set(["hasPrism", "prismDeployed"]);
+const PLAYER_EQUIPPED_VALUES = new Set(["Aperture", "Prism"]);
+const RESERVED_STATE_BUCKETS = new Set(["player", "checkpoint", "room", "meta"]);
 const BOOLEAN_STATE_KEYS = new Set([
     "read",
     "lightOn",
@@ -68,19 +72,26 @@ export function validateSnapshot(snapshot) {
     if (!isPlainObject(snapshot)) return false;
     for (const [id, bucket] of Object.entries(snapshot)) {
         if (!id || !isPlainObject(bucket)) return false;
+        // Top-level room buckets must name a real room. Compound object IDs
+        // and the small reserved system buckets remain open-ended.
+        if (!id.includes(".") && !RESERVED_STATE_BUCKETS.has(id) && !isKnownRoomId(id)) {
+            return false;
+        }
         for (const [key, value] of Object.entries(bucket)) {
             if (!key || !isJsonValue(value)) return false;
+            if ((key === "angle" || key === "initialAngle") && !isFiniteNumber(value)) {
+                return false;
+            }
             if (id === "player") {
                 if (PLAYER_NUMBER_KEYS.has(key) && !isFiniteNumber(value)) return false;
                 if (PLAYER_BOOLEAN_KEYS.has(key) && typeof value !== "boolean") return false;
-                if (key === "equipped" && typeof value !== "string") return false;
+                if (key === "equipped" && !PLAYER_EQUIPPED_VALUES.has(value)) return false;
             }
             if (id === "checkpoint") {
-                if (key === "room" && (typeof value !== "string" || !value)) return false;
+                if (key === "room" && !isKnownRoomId(value)) return false;
                 if (key === "spawn" && !isValidSpawn(value)) return false;
             }
-            if (id === "room" && key === "current" &&
-                (typeof value !== "string" || !value)) return false;
+            if (id === "room" && key === "current" && !isKnownRoomId(value)) return false;
             if (BOOLEAN_STATE_KEYS.has(key) && typeof value !== "boolean") return false;
             if (id === "heart" && key === "ending" && value !== "wake" && value !== "dream") {
                 return false;
@@ -208,7 +219,13 @@ export function setPlayerValue(state, player, key, value) {
 export function cyclePlayerTool(state, player) {
     if (!getPlayerValue(state, player, "hasPrism", false)) return false;
     const equipped = getPlayerValue(state, player, "equipped", "Aperture");
-    setPlayerValue(state, player, "equipped", equipped === "Prism" ? "Aperture" : "Prism");
+    const next = equipped === "Prism" ? "Aperture" : "Prism";
+    setPlayerValue(state, player, "equipped", next);
+    // An Aperture cannot use a deployed Prism. Clear the deployment as part
+    // of the tool change so HUD, socket, saved state, and beams agree.
+    if (next === "Aperture" && getPlayerValue(state, player, "prismDeployed", false)) {
+        setPlayerValue(state, player, "prismDeployed", false);
+    }
     return true;
 }
 

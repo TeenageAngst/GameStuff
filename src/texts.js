@@ -10,6 +10,8 @@
 
 export const TEXTS = {
     "main.narrative.air": "The air feels heavy here...",
+    "main.tutorial": "Arrows move. E interacts. Space releases a flare. Shift shadow-steps. Recover the memory seals through the south and east doors.",
+    "door.locked": "This door is locked. Complete the current memory objective first.",
     "main.door.south": "A dark room. Two lamps wait in the gloom — one green, one red.",
     "main.door.east": "A long, narrow hallway stretches before you, lit by a sequence of colorful lamps.",
     "empty.door.north": "Back where you started.",

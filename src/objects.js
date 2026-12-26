@@ -2,6 +2,7 @@ import { TEXTS } from './texts.js';
 import { bindResources, checkpointLamp, damagePlayer, getLampInfluence, refillAmmo } from './systems/resources.js';
 import { splitBeamAngles } from './systems/beam.js';
 import { chooseEnding, collectPrism, getPlayerValue, readFlag, togglePrismDeployment } from './state.js';
+import { playCue } from './systems/audio.js';
 
 // Object factory functions.
 //
@@ -671,7 +672,9 @@ export function createLightDirector(k, id, lamp, lighting, player, state, option
             place();
         },
         get prismDeployed() {
-            return director.prismEnabled && Boolean(getPlayerValue(state, player, "prismDeployed", false));
+            return director.prismEnabled &&
+                getPlayerValue(state, player, "equipped", "Aperture") === "Prism" &&
+                Boolean(getPlayerValue(state, player, "prismDeployed", false));
         },
         get beamAngles() {
             return director.prismDeployed ? splitBeamAngles(angle) : [angle];
@@ -723,11 +726,20 @@ export function createLightDirector(k, id, lamp, lighting, player, state, option
     housing.socket = socket;
     handle.socket = socket;
 
+    function syncSocketDeployment() {
+        if (!socket) return;
+        const deployed = Boolean(director.prismDeployed);
+        socket.deployed = deployed;
+        socket.color = deployed ? [255, 215, 0] : [80, 160, 255];
+    }
+    syncSocketDeployment();
+
     const update = k.onUpdate(() => {
         if (!housing.exists()) {
             update.cancel(); // housing is gone; stop tracking it
             return;
         }
+        syncSocketDeployment();
         // Pushing: the ring only spins while the player is pushing the handle.
         // Pushing the ring body itself does nothing.
         if (player && player.exists() && player.isColliding(handle)) {
@@ -757,7 +769,7 @@ export function createLightDirector(k, id, lamp, lighting, player, state, option
 // yAmp (vertical bob amplitude), speed (rad/s), phase, scale, health,
 // repelUntil. Health defaults to one so later encounters can use tougher wisps.
 export function createEnemy(k, id, player, opts = {}, state) {
-    const {
+    let {
         x = 400,
         y = 150,
         xRange = 150,
@@ -768,7 +780,20 @@ export function createEnemy(k, id, player, opts = {}, state) {
         health = 1,
         repelUntil = 0,
         onDefeated,
+        listener = false,
+        warden = false,
+        guardPos = null,
+        hearingRange = 420,
+        behavior = null,
     } = opts;
+    const behaviorNames = new Set(
+        Array.isArray(behavior)
+            ? behavior
+            : typeof behavior === "string" ? behavior.split("-") : []
+    );
+    const listens = listener === true || behaviorNames.has("listener");
+    const guards = warden === true || behaviorNames.has("warden");
+    const guardPoint = guardPos?.pos || guardPos || { x, y };
     const room = id.split('.')[0];
     bindResources(state, { k, player });
     const enemy = k.add([
@@ -787,6 +812,26 @@ export function createEnemy(k, id, player, opts = {}, state) {
     enemy.health = Number.isFinite(initialHealth) && initialHealth > 0 ? initialHealth : 1;
     enemy.repelUntil = Number.isFinite(initialRepelUntil) ? initialRepelUntil : 0;
     enemy.repelFrom = null;
+    enemy.listener = listens;
+    enemy.warden = guards;
+    enemy.behavior = listens && guards ? "listener-warden" : listens ? "listener" : guards ? "warden" : "patrol";
+    enemy.guardPos = {
+        x: Number(guardPoint?.x ?? guardPoint?.[0] ?? x),
+        y: Number(guardPoint?.y ?? guardPoint?.[1] ?? y),
+    };
+    enemy.hearingRange = Number.isFinite(Number(hearingRange)) ? Number(hearingRange) : 420;
+    let investigateTarget = null;
+    let investigateUntil = 0;
+    enemy.investigate = (position) => {
+        if (!listens || !enemy.exists()) return false;
+        const point = position?.pos || position;
+        const px = Number(point?.x ?? point?.[0]);
+        const py = Number(point?.y ?? point?.[1]);
+        if (!Number.isFinite(px) || !Number.isFinite(py)) return false;
+        investigateTarget = { x: px, y: py };
+        investigateUntil = k.time() + 2.5;
+        return true;
+    };
     let defeatNotified = false;
     const notifyDefeated = () => {
         if (defeatNotified) return;
@@ -841,6 +886,39 @@ export function createEnemy(k, id, player, opts = {}, state) {
             enemy.pos.x = x + Math.sin(t) * xRange + pushX;
             enemy.pos.y = y + Math.sin(t * 1.6 + phase) * yAmp + pushY;
         } else {
+            const investigating = Boolean(
+                listens && investigateTarget && now < investigateUntil
+            );
+            if (investigateTarget && !investigating) investigateTarget = null;
+            if (investigating) {
+                // A listener investigates the flare's noise after its initial
+                // repel window, rather than merely repeating its patrol.
+                const dx = investigateTarget.x - x;
+                const dy = investigateTarget.y - y;
+                const length = Math.hypot(dx, dy);
+                const step = Math.min(length, 110 * dt);
+                if (length > 0) {
+                    x += (dx / length) * step;
+                    y += (dy / length) * step;
+                }
+                if (length <= 8) investigateTarget = null;
+            } else if (guards) {
+                // A warden stays near its guard point and closes in only when
+                // the player enters the encounter area. The final Heart wisp
+                // combines this with listener behavior.
+                const playerNear = player?.pos && Math.hypot(
+                    player.pos.x - x, player.pos.y - y
+                ) <= 240;
+                const target = playerNear ? player.pos : enemy.guardPos;
+                const dx = target.x - x;
+                const dy = target.y - y;
+                const length = Math.hypot(dx, dy);
+                const step = Math.min(length, (playerNear ? 65 : 45) * dt);
+                if (length > 0 && Number.isFinite(length)) {
+                    x += (dx / length) * step;
+                    y += (dy / length) * step;
+                }
+            }
             // Lamp light halves patrol speed even while its push is active.
             t += dt * speed * (lamp ? 0.5 : 1);
             const targetX = x + Math.sin(t) * xRange;
@@ -949,6 +1027,8 @@ export function createStat(k, id, pos, player, state) {
             interact: () => {
                 player.speed = player.speed === 200 ? 100 : 200;
                 state?.set("player", "speed", player.speed);
+                playCue("select");
+                return true;
             }
         }
     ]);

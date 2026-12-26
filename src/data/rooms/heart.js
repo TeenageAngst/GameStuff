@@ -103,6 +103,8 @@ export const heartRoom = {
                     yAmp: 30,
                     speed: 0.75,
                     health: 3,
+                    behavior: "listener-warden",
+                    guardPos: { x: center.x, y: center.y },
                     onDefeated: () => {
                         driveOffFinalWisp(state);
                         ui?.show?.(TEXTS["heart.wispDrivenOff"]);
@@ -112,7 +114,10 @@ export const heartRoom = {
             );
             // Keep a descriptive alias for browser diagnostics while retaining
             // the normal enemy tag used by flare damage and room cleanup.
-            finalWisp.tags.push("heart.enemy.wisp", "heart.finalWisp", "finalWisp");
+            finalWisp.tags.push(
+                "heart.enemy.wisp", "heart.finalWisp", "finalWisp",
+                "listener", "warden", "listener-warden"
+            );
             objects.push(finalWisp);
             ui?.show?.(TEXTS["heart.wispExposed"]);
             return finalWisp;
