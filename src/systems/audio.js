@@ -43,13 +43,18 @@ function audioReady() {
         !resumePending && !resumeFailed);
 }
 
+function reconcileAmbience() {
+    if (!audioReady()) return false;
+    if (ambience && ambience.name !== requestedAmbience) stopAmbience();
+    if (requestedAmbience && !ambience) return startAmbience(requestedAmbience);
+    return true;
+}
+
 function settleResume(succeeded) {
     resumePending = false;
     try {
         resumeFailed = !succeeded || context?.state !== "running";
-        if (!resumeFailed && requestedAmbience && !ambience) {
-            if (!startAmbience(requestedAmbience)) resumeFailed = true;
-        }
+        if (!resumeFailed && !reconcileAmbience()) resumeFailed = true;
     } catch {
         resumeFailed = true;
     }
@@ -147,9 +152,7 @@ export function initAudio() {
             return false;
         }
         if (!masterGain) return false;
-        if (requestedAmbience && !ambience && !startAmbience(requestedAmbience)) {
-            return false;
-        }
+        if (!reconcileAmbience()) return false;
         return true;
     } catch {
         return false;
